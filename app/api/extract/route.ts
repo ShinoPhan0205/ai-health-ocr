@@ -23,9 +23,6 @@ export async function POST(req: Request) {
     if (docType !== "ADULT_18" && docType !== "STUDENT") {
       return NextResponse.json({ error: "docType không được hỗ trợ." }, { status: 400 });
     }
-    if (docType === "STUDENT" && (!Array.isArray(patientRanges) || patientRanges.length === 0)) {
-      return NextResponse.json({ error: "Hồ sơ học sinh bắt buộc phải có patientRanges do OCR phân đoạn." }, { status: 400 });
-    }
     if (patientRanges !== undefined) {
       if (!Array.isArray(patientRanges) || patientRanges.length === 0) {
         return NextResponse.json({ error: "patientRanges không hợp lệ." }, { status: 400 });
@@ -68,75 +65,54 @@ export async function POST(req: Request) {
     let responseSchema: any = null;
 
     if (docType === "STUDENT") {
-      // Frontend gửi một lô có thể gồm nhiều học sinh, đã phân đoạn bằng STUDENT_START.
-      // Các page_start/page_end/segment_index là ranh giới có thẩm quyền từ OCR.
-      prompt = `Bạn là chuyên gia bóc tách hồ sơ khám sức khỏe học sinh từ ảnh scan.
-PDF đã được frontend chia thành các hồ sơ riêng. Mỗi khoảng trang dưới đây tính theo chỉ số ảnh trong request, bắt đầu từ 0:
-${JSON.stringify(patientRanges || [])}
-NHIỆM VỤ: đọc đúng các trang của từng khoảng và trả về CHÍNH XÁC MỘT object cho MỖI segment_index, theo đúng thứ tự danh sách.
-
-QUY TẮC BẮT BUỘC:
-1. Không tự chia, tách, gộp, bỏ qua hoặc đổi thứ tự hồ sơ. Response phải là mảng có đúng số object bằng số patientRanges. Mỗi object phải có segment_index tương ứng.
-2. Với mỗi segment_index, chỉ đọc đúng phiếu khám sức khỏe học sinh thuộc page_start đến page_end của segment đó. Không lấy thông tin từ segment khác.
-3. Bỏ qua hoàn toàn các trang xét nghiệm/cận lâm sàng và không lấy kết quả xét nghiệm làm dữ liệu khám lâm sàng.
-4. Đọc cả chữ in, chữ viết tay, dấu tick, dấu khoanh, dấu mộc và các ghi chú ở cuối trang. Không bỏ qua kết luận chỉ vì nằm ở trang cuối.
-5. Trường KET_LUAN_CHUNG phải chép nội dung mục “KẾT LUẬN CHUNG” trên biểu mẫu. Không đổi tên trường này thành healthIssuesNote; website đích sẽ được Extension ánh xạ sau.
-6. Thông tin không có hoặc không đọc được thì trả chuỗi rỗng; không tự suy luận hoặc điền mặc định.
-7. Họ tên viết hoa nếu đọc rõ. Ngày tháng giữ định dạng DD/MM/YYYY khi có thể xác định chắc chắn.
-8. Tiền sử bệnh: không cần chép chi tiết bệnh. Chỉ xác định có hay không có tiền sử bệnh tật từ phần tiền sử gia đình/bản thân. Nếu có bất kỳ tiền sử bệnh tật nào, đặt hasMedicalHistory=true; nếu không có hoặc không đánh dấu có, đặt false. Không tự chẩn đoán.
-9. Nhóm máu chỉ điền khi nhìn thấy giá trị rõ ràng trên hồ sơ; nếu không có thì để chuỗi rỗng.
-10. Không tự điền tên cơ sở giáo dục, cơ sở khám, ngày/giờ khám hoặc bác sĩ nếu không được ghi rõ trong hồ sơ. Các lựa chọn dùng chung và thông tin cấu hình theo PDF sẽ do Extension xử lý.
-11. Với các trường chiều cao, cân nặng, BMI, mạch, huyết áp và khám chuyên khoa, giữ đúng giá trị/nội dung thực tế trên ảnh. Không tự tính hoặc tự chuẩn hóa thành chẩn đoán.
-12. QUY TẮC GẠCH CHÉO + “BT” (BÌNH THƯỜNG) ÁP DỤNG CHO BIỂU MẪU HỌC SINH: Phải quan sát ảnh gốc và bố cục các dòng khám, không chỉ đọc chữ OCR riêng lẻ. Nếu bác sĩ kẻ một nét gạch chéo/đường liên tục xuyên qua một hoặc nhiều dòng khám và ghi “BT” để xác nhận các dòng đó bình thường, hãy áp dụng cho TẤT CẢ các trường khám nằm rõ ràng trong phạm vi nét đánh dấu. Với từng trường được xác nhận bình thường, ghi “Hiện tại chưa phát hiện bất thường”. Không được chỉ ghi BT ở một trường rồi để trống các trường khác thuộc cùng phạm vi. Tuy nhiên, phải giữ nguyên mọi bất thường cụ thể được ghi riêng; không ghi đè bất thường bằng BT. Không suy đoán phạm vi nếu nét gạch không rõ hoặc không thể xác định dòng nào được đánh dấu; khi đó để trống trường chưa chắc chắn. Quy tắc này áp dụng cho các mục khám mắt, tai-mũi-họng, răng-hàm-mặt và các mục khám khác của học sinh.
-13. Bốn trường thính lực của học sinh cũng dùng mặc định của biểu mẫu: TAI_TRAI_NOI_THUONG=5, TAI_PHAI_NOI_THUONG=5, TAI_TRAI_NOI_THAM=0.5, TAI_PHAI_NOI_THAM=0.5. Không tự đọc hoặc suy đoán các giá trị này từ ảnh; hệ thống sẽ áp dụng sau trích xuất.
-14. Trả về JSON đúng schema, không kèm giải thích.`;
+      prompt = `Bạn là chuyên gia bóc tách hồ sơ y tế học sinh từ ảnh scan.
+NHIỆM VỤ: xác định hồ sơ của từng học sinh trong đúng lô ảnh được cung cấp và trích xuất thông tin.
+QUY TẮC PHÂN NHÓM BẮT BUỘC:
+1. page_start và page_end là chỉ số ảnh trong lô hiện tại, bắt đầu từ 0; không dùng số trang in trên biểu mẫu.
+2. Mỗi hồ sơ phải có khoảng trang liên tục nhỏ nhất thực sự thuộc về học sinh đó.
+3. Không coi mỗi loại biểu mẫu/phiếu khám là một học sinh mới. Nhiều phiếu khác nhau có thể thuộc cùng một học sinh.
+4. Chỉ gộp các trang khi có bằng chứng chúng thuộc cùng học sinh (mã định danh/CCCD, họ tên kết hợp ngày sinh, hoặc thông tin cá nhân nhất quán rõ ràng).
+5. Không gộp hai học sinh chỉ vì trùng họ tên. Nếu không đọc được danh tính hoặc không chắc trang thuộc ai, không tự suy đoán danh tính; vẫn tạo hồ sơ riêng cho phần trang có thể xác định và để fullName rỗng nếu không đọc được.
+6. Không tạo hai hồ sơ trùng nhau cho cùng một học sinh trong cùng lô. Không để các khoảng trang của hai học sinh khác nhau chồng lấn.
+7. Không bỏ qua trang có dữ liệu. Trang trắng/không liên quan có thể bỏ qua.
+8. Nếu một học sinh xuất hiện ở phần đầu và cuối lô nhưng giữa chúng có trang của người khác, không kéo dài khoảng trang qua người khác.
+Nếu thông tin không có/không đọc được, dùng chuỗi rỗng. Chỉ trả về JSON theo schema.`;
 
       responseSchema = {
         type: "ARRAY",
-        description: "Một hồ sơ học sinh đã được phân đoạn sẵn",
+        description: "Danh sách hồ sơ học sinh",
         items: {
           type: "OBJECT",
           properties: {
-            segment_index: { type: "INTEGER", description: "Sao chép chính xác segment_index từ patientRanges" },
-            fullName: { type: "STRING", description: "Họ và tên học sinh" },
-            gender: { type: "STRING", description: "Giới tính: Nam hoặc Nữ nếu đọc được" },
-            dateOfBirth: { type: "STRING", description: "Ngày sinh DD/MM/YYYY" },
-            age: { type: "INTEGER", description: "Tuổi nếu có ghi rõ" },
-            idNumber: { type: "STRING", description: "Số định danh cá nhân/CCCD" },
-            idIssueDate: { type: "STRING", description: "Ngày cấp giấy tờ nếu có" },
-            idIssuePlace: { type: "STRING", description: "Nơi cấp nếu có" },
-            ethnicity: { type: "STRING", description: "Dân tộc nếu có ghi" },
-            phone: { type: "STRING", description: "Số điện thoại nếu có" },
-            province: { type: "STRING", description: "Tỉnh/thành phố nơi ở hiện tại nếu có" },
-            ward: { type: "STRING", description: "Xã/phường nơi ở hiện tại nếu có" },
-            addressDetail: { type: "STRING", description: "Số nhà/thôn/xóm/địa chỉ chi tiết" },
-            schoolCode: { type: "STRING", description: "Mã cơ sở giáo dục nếu có trên hồ sơ" },
-            bloodGroup: { type: "STRING", description: "Nhóm máu chỉ khi có giá trị rõ ràng" },
-            height: { type: "STRING", description: "Chiều cao (cm) đúng theo phiếu" },
-            weight: { type: "STRING", description: "Cân nặng (kg) đúng theo phiếu" },
-            bmi: { type: "STRING", description: "Chỉ số BMI nếu có ghi" },
-            pulse: { type: "STRING", description: "Mạch nếu có ghi" },
-            bloodPressure: { type: "STRING", description: "Huyết áp nếu có ghi" },
-            visionRightWithoutGlasses: { type: "STRING", description: "Thị lực mắt phải không kính nếu có" },
-            visionLeftWithoutGlasses: { type: "STRING", description: "Thị lực mắt trái không kính nếu có" },
-            visionRightWithGlasses: { type: "STRING", description: "Thị lực mắt phải có kính nếu có" },
-            visionLeftWithGlasses: { type: "STRING", description: "Thị lực mắt trái có kính nếu có" },
-            eyeOtherDiseases: { type: "STRING", description: "Bệnh khác/kết quả khám mắt" },
-            TAI_TRAI_NOI_THUONG: { type: "STRING", description: "Thính lực tai trái - nói thường; hệ thống mặc định 5" },
-            TAI_PHAI_NOI_THUONG: { type: "STRING", description: "Thính lực tai phải - nói thường; hệ thống mặc định 5" },
-            TAI_TRAI_NOI_THAM: { type: "STRING", description: "Thính lực tai trái - nói thầm; hệ thống mặc định 0.5" },
-            TAI_PHAI_NOI_THAM: { type: "STRING", description: "Thính lực tai phải - nói thầm; hệ thống mặc định 0.5" },
-            entOtherDiseases: { type: "STRING", description: "Bệnh khác/kết quả khám tai mũi họng" },
-            upperJawExamination: { type: "STRING", description: "Kết quả khám hàm trên" },
-            lowerJawExamination: { type: "STRING", description: "Kết quả khám hàm dưới" },
-            dentalOtherDiseases: { type: "STRING", description: "Bệnh khác về răng-hàm-mặt" },
-            prolongedSadnessAnxietyInsomniaNote: { type: "STRING", description: "Ghi nhận biểu hiện buồn bã/lo âu kéo dài/mất ngủ nếu có" },
-            abnormalBehaviorSelfHarmRiskNote: { type: "STRING", description: "Ghi nhận hành vi bất thường/nguy cơ tự hủy hoại nếu có" },
-            KET_LUAN_CHUNG: { type: "STRING", description: "Chép nội dung mục KẾT LUẬN CHUNG của phiếu khám học sinh" },
-            hasMedicalHistory: { type: "BOOLEAN", description: "Có bất kỳ tiền sử bệnh tật nào được đánh dấu/ghi nhận hay không" },
-            referToFacilityDetail: { type: "STRING", description: "Nội dung chuyển cơ sở khám chữa bệnh nếu có" }
+            page_start: { type: "INTEGER", description: "Trang bắt đầu của học sinh này (tính từ 0)" },
+            page_end: { type: "INTEGER", description: "Trang kết thúc của học sinh này (tính từ 0)" },
+            fullName: { type: "STRING", description: "Họ và tên" },
+            dateOfBirth: { type: "STRING", description: "Ngày tháng năm sinh" },
+            age: { type: "INTEGER", description: "Tuổi" },
+            idNumber: { type: "STRING", description: "Số định danh / CCCD" },
+            idIssueDate: { type: "STRING", description: "Ngày cấp" },
+            idIssuePlace: { type: "STRING", description: "Nơi cấp" },
+            phone: { type: "STRING", description: "Điện thoại" },
+            addressDetail: { type: "STRING", description: "Số nhà/thôn/xóm/Địa chỉ" },
+            schoolCode: { type: "STRING", description: "Mã cơ sở giáo dục" },
+            facilityName: { type: "STRING", description: "Cơ sở kiểm tra sức khoẻ" },
+            examinationDate: { type: "STRING", description: "Ngày khám" },
+            height: { type: "NUMBER", description: "Chiều cao (cm)" },
+            weight: { type: "NUMBER", description: "Cân nặng (kg)" },
+            bmi: { type: "STRING", description: "Chỉ số BMI" },
+            pulse: { type: "INTEGER", description: "Mạch" },
+            bloodPressure: { type: "STRING", description: "Huyết áp" },
+            eyeOtherDiseases: { type: "STRING", description: "Khám Mắt - Bệnh khác" },
+            entOtherDiseases: { type: "STRING", description: "Khám Tai Mũi Họng - Bệnh khác" },
+            upperJawExamination: { type: "STRING", description: "RHM - Hàm trên" },
+            lowerJawExamination: { type: "STRING", description: "RHM - Hàm dưới" },
+            dentalOtherDiseases: { type: "STRING", description: "RHM - Bệnh khác" },
+            prolongedSadnessAnxietyInsomniaNote: { type: "STRING", description: "Sự buồn bã, lo âu kéo dài, mất ngủ" },
+            abnormalBehaviorSelfHarmRiskNote: { type: "STRING", description: "Hành vi bất thường, tự hủy hoại bản thân" },
+            healthIssuesNote: { type: "STRING", description: "Kết luận - Các vấn đề sức khỏe" },
+            referToFacilityDetail: { type: "STRING", description: "Chuyển tuyến cơ sở KBCB" }
           },
-          required: ["segment_index", "fullName"]
+          required: ["page_start", "page_end", "fullName"]
         }
       };
     } else {
@@ -386,52 +362,23 @@ console.log(
   )
 );
     // Kiểm tra và giới hạn khoảng trang theo đúng kích thước lô.
-    const validatedPatients = (() => {
-      if (docType === "STUDENT") {
-        if (!Array.isArray(patientRanges)) return [];
-        const bySegment = new Map<number, any>();
-        for (const patient of rawPatients) {
-          const segmentIndex = Number(patient?.segment_index);
-          const trustedRange = patientRanges.find((range: any) => Number(range.segment_index) === segmentIndex);
-          if (!trustedRange || bySegment.has(segmentIndex)) continue;
-          bySegment.set(segmentIndex, {
-            ...patient,
-            segment_index: segmentIndex,
-            page_start: Number(trustedRange.page_start),
-            page_end: Number(trustedRange.page_end)
-          });
-        }
-        if (bySegment.size !== patientRanges.length) {
-          console.warn("[KSK Student] Gemini trả thiếu hồ sơ trong batch.", {
-            modelId,
-            expected: patientRanges.map((r: any) => r.segment_index),
-            returned: Array.from(bySegment.keys())
-          });
-        }
-        return patientRanges.flatMap((range: any) => {
-          const record = bySegment.get(Number(range.segment_index));
-          return record ? [record] : [];
-        });
+    const validatedPatients = rawPatients.flatMap((patient: any) => {
+      if (docType === "ADULT_18" && Array.isArray(patientRanges)) {
+        const segmentIndex = Number(patient?.segment_index);
+        const trustedRange = patientRanges.find((range: any) => Number(range.segment_index) === segmentIndex);
+        if (!trustedRange) return [];
+        return [{
+          ...patient,
+          segment_index: segmentIndex,
+          page_start: Number(trustedRange.page_start),
+          page_end: Number(trustedRange.page_end)
+        }];
       }
-
-      return rawPatients.flatMap((patient: any) => {
-        if (Array.isArray(patientRanges)) {
-          const segmentIndex = Number(patient?.segment_index);
-          const trustedRange = patientRanges.find((range: any) => Number(range.segment_index) === segmentIndex);
-          if (!trustedRange) return [];
-          return [{
-            ...patient,
-            segment_index: segmentIndex,
-            page_start: Number(trustedRange.page_start),
-            page_end: Number(trustedRange.page_end)
-          }];
-        }
-        const start = Number(patient?.page_start);
-        const end = Number(patient?.page_end);
-        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || start >= pages.length) return [];
-        return [{ ...patient, page_start: start, page_end: Math.min(end, pages.length - 1) }];
-      });
-    })();
+      const start = Number(patient?.page_start);
+      const end = Number(patient?.page_end);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || start >= pages.length) return [];
+      return [{ ...patient, page_start: start, page_end: Math.min(end, pages.length - 1) }];
+    });
 
     console.log("[KSK Diagnostic] After validation", {
   modelId,
@@ -658,30 +605,6 @@ console.log(
           p["PHAN_LOAI_SK"] = "";
         }
 
-        return p;
-      });
-    } else if (docType === "STUDENT") {
-      // Không đưa mặc định người lớn sang học sinh. Chỉ tạo ghi chú tiền sử
-      // đúng nguyên văn theo yêu cầu; không lưu chi tiết bệnh sử.
-      cleanedPatients = validatedPatients.map((patient: any) => {
-        const p = { ...patient };
-        const historyFlag = p.hasMedicalHistory === true ||
-          String(p.hasMedicalHistory ?? "").trim().toLowerCase() === "true" ||
-          String(p.hasMedicalHistory ?? "").trim().toLowerCase() === "yes" ||
-          String(p.hasMedicalHistory ?? "").trim().toLowerCase() === "có";
-        p.MEDICAL_HISTORY_NOTE = historyFlag ? "Có tiền sử bệnh tật" : "";
-        delete p.hasMedicalHistory;
-
-        // Bốn trường thính lực học sinh dùng cùng giá trị mặc định đã thống nhất ở người lớn.
-        // Áp dụng sau Gemini để tránh model đọc nhầm số/đơn vị trên ảnh.
-        p.TAI_TRAI_NOI_THUONG = "5";
-        p.TAI_PHAI_NOI_THUONG = "5";
-        p.TAI_TRAI_NOI_THAM = "0.5";
-        p.TAI_PHAI_NOI_THAM = "0.5";
-
-        // Các trường cấu hình do Extension cung cấp không được AI tự điền.
-        // Giữ cột schoolCode để nhận giá trị nếu mã thực sự xuất hiện trên PDF.
-        p.schoolName = "";
         return p;
       });
     }
