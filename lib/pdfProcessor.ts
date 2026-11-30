@@ -84,155 +84,58 @@ function normalizeOcrText(value: string): string {
     .trim();
 }
 
+
 function classifyHeader(text: string): DocumentMarker {
-  // Chuẩn hóa TOÀN BỘ văn bản OCR trước khi phân loại:
-  // bỏ dấu tiếng Việt, dấu câu/ký tự đặc biệt, chuyển thành chữ hoa,
-  // rồi chỉ làm việc với danh sách từ đã được tách bằng khoảng trắng.
   const normalized = normalizeOcrText(text);
   const words = normalized.split(/\s+/).filter(Boolean);
   const wordSet = new Set(words);
 
-  // Chỉ dùng khớp từ nguyên vẹn sau chuẩn hóa. Không so khớp nguyên câu,
-  // vì dấu câu, xuống dòng và dấu tiếng Việt không còn ảnh hưởng ở bước này.
   const hasAllWords = (tokens: string[]) =>
     tokens.every(token => wordSet.has(token));
+
   const countWords = (tokens: string[]) =>
     tokens.filter(token => wordSet.has(token)).length;
 
-  // 1) Nhận diện phiếu xét nghiệm trước. Cần đủ các từ khóa cốt lõi,
-  // không dựa vào dấu câu hoặc thứ tự trình bày.
+  // 1. Nhận diện phiếu kết quả xét nghiệm.
   const hasLabTitle =
     hasAllWords(["KET", "QUA", "XET", "NGHIEM"]) ||
     hasAllWords(["PHIEU", "XET", "NGHIEM"]);
+
   if (hasLabTitle) return "LAB_START";
 
-  // 2) Loại trừ tiêu đề phiếu cận lâm sàng độc lập.
+  // 2. Loại trừ các tiêu đề cận lâm sàng độc lập.
   const hasDiagnosticTitle =
     (hasAllWords(["KET", "QUA"]) && hasAllWords(["SIEU", "AM"])) ||
     (hasAllWords(["KET", "QUA"]) && hasAllWords(["X", "QUANG"])) ||
     (hasAllWords(["KET", "QUA"]) && hasAllWords(["DIEN", "TIM"])) ||
-    (hasAllWords(["CHAN", "DOAN", "HINH", "ANH"]) && wordSet.has("PHIEU"));
+    (hasAllWords(["CHAN", "DOAN", "HINH", "ANH"]) &&
+      wordSet.has("PHIEU"));
+
   if (hasDiagnosticTitle) return null;
 
-  // 3) Tiêu đề giấy khám sức khỏe. Sau chuẩn hóa, dấu câu và dấu tiếng Việt
-  // không còn ảnh hưởng. Chấp nhận 3/4 từ cốt lõi, nhưng bắt buộc có KHAM + KHOE.
+  // 3. Kiểm tra tiêu đề giấy khám sức khỏe.
   const titleTokens = ["GIAY", "KHAM", "SUC", "KHOE"];
   const titleScore = countWords(titleTokens);
-  const hasHealthTitle = titleScore >= 3 &&
-    wordSet.has("KHAM") && wordSet.has("KHOE");
 
-  // 4) KHÔNG bắt buộc OCR phải đọc được số 18. Thực tế số này thường bị
-  // nhận thành ký tự khác hoặc mất hẳn dù tiêu đề vẫn đọc rõ. Dùng các từ
-  // chỉ đối tượng người trưởng thành để xác nhận thay thế.
-  const adultTokens = ["NGUOI", "TU", "DU", "TUOI", "TRO", "LEN"];
-  const adultContextScore = countWords(adultTokens);
-  const hasAdultContext = adultContextScore >= 2 &&
-    ["NGUOI", "DU", "TUOI"].some(token => wordSet.has(token));
+  const hasHealthTitle =
+    titleScore >= 3 &&
+    wordSet.has("KHAM") &&
+    wordSet.has("KHOE");
 
-  // Một số bản in chỉ OCR rõ cụm "định kỳ"; cho phép dùng làm ngữ cảnh
-  // bổ sung khi tiêu đề giấy khám sức khỏe đã khớp ít nhất 3/4 từ.
-  const hasPeriodicContext = wordSet.has("DINH") && wordSet.has("KY");
+  // 4. Kiểm tra mã số biểu mẫu GKSK.
+  // Mã này xuất hiện trong phần đầu của giấy khám,
+  // ví dụ: 41959/GKSK-52208/26.
+  const hasOfficialDocumentCode =
+    wordSet.has("GKSK") ||
+    wordSet.has("OKSK");
 
-  if (hasHealthTitle && (hasAdultContext || hasPeriodicContext)) {
+  // 5. Chỉ xác nhận hồ sơ mới khi đồng thời có tiêu đề
+  // và mã biểu mẫu. Không dùng riêng "ĐỊNH KỲ" làm dấu mở hồ sơ.
+  if (hasHealthTitle && hasOfficialDocumentCode) {
     return "PATIENT_START";
   }
 
   return null;
-}
-
-/**
- * Nhận diện dấu hiệu chữ ký và dấu mộc đỏ bằng màu pixel ở vùng cuối trang.
- * Đây chỉ là thông tin hỗ trợ kiểm tra, KHÔNG dùng làm điều kiện kết thúc hồ sơ.
- */
-function detectSignatureAndRedStamp(
-  canvas: HTMLCanvasElement
-): {
-  hasSignature: boolean;
-  hasRedStamp: boolean;
-  redRatio: number;
-  signatureRatio: number;
-  redPixels: number;
-  signatureInkPixels: number;
-} {
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-
-  if (!context || canvas.width < 2 || canvas.height < 2) {
-    return {
-      hasSignature: false,
-      hasRedStamp: false,
-      redRatio: 0,
-      signatureRatio: 0,
-      redPixels: 0,
-      signatureInkPixels: 0
-    };
-  }
-
-  const width = canvas.width;
-  const height = canvas.height;
-  const pixels = context.getImageData(0, 0, width, height).data;
-
-  let redPixels = 0;
-  let signatureInkPixels = 0;
-
-  const signatureStartY = Math.floor(height * 0.18);
-  const signatureEndY = Math.floor(height * 0.96);
-  const signatureMinX = Math.floor(width * 0.04);
-  const signatureMaxX = Math.floor(width * 0.97);
-
-  const signatureAreaPixels =
-    Math.max(1, signatureEndY - signatureStartY) *
-    Math.max(1, signatureMaxX - signatureMinX);
-
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = (y * width + x) * 4;
-      const r = pixels[i];
-      const g = pixels[i + 1];
-      const b = pixels[i + 2];
-      const alpha = pixels[i + 3];
-
-      if (alpha < 40) continue;
-
-      const isRedInk =
-        r > 105 &&
-        r > g * 1.18 &&
-        r > b * 1.12 &&
-        g < 215 &&
-        b < 215;
-
-      if (isRedInk) redPixels++;
-
-      if (
-        y >= signatureStartY &&
-        y <= signatureEndY &&
-        x >= signatureMinX &&
-        x <= signatureMaxX
-      ) {
-        const isDarkOrBlueInk =
-          (r < 155 && g < 165 && b < 185) ||
-          (b > r * 1.12 && b > g * 1.04 && b < 225);
-
-        const isNotRed = !(r > g * 1.18 && r > b * 1.12);
-
-        if (isDarkOrBlueInk && isNotRed) {
-          signatureInkPixels++;
-        }
-      }
-    }
-  }
-
-  const totalPixels = width * height;
-  const redRatio = redPixels / Math.max(1, totalPixels);
-  const signatureRatio = signatureInkPixels / signatureAreaPixels;
-
-  return {
-    hasRedStamp: redPixels >= 25 && redRatio >= 0.00006,
-    hasSignature: signatureInkPixels >= 55 && signatureRatio >= 0.00045,
-    redRatio,
-    signatureRatio,
-    redPixels,
-    signatureInkPixels
-  };
 }
 
 /**
@@ -338,7 +241,7 @@ function getPatientSegments(pages: ValidPage[]): PatientPageSegment[] {
 /**
  * Đọc PDF scan:
  * - OCR đầu trang để tìm PATIENT_START và LAB_START.
- * - Chỉ OCR vùng trên 40% của các trang hồ sơ cuối, quét ngược đến khi tìm thấy patientEnd.
+ * - Tái sử dụng ảnh đã render để OCR vùng kết luận của hồ sơ cuối khi cần.
  * - Các hồ sơ trước kết thúc tại PATIENT_START kế tiếp, không cần OCR footer.
  * - LAB_START đánh dấu phần phụ lục; toàn bộ trang từ đó đến hồ sơ kế tiếp bị loại.
  *
@@ -486,7 +389,7 @@ export async function extractAndFilterPages(
 
         // OCR nhanh vùng đầu trang: chỉ lấy 28% phía trên và thu nhỏ về
         // tối đa 820px chiều rộng. Không OCR toàn trang, không phóng lớn ảnh.
-        // Ảnh hiển thị (1.8) và ảnh gửi Gemini (1.35) giữ nguyên chất lượng.
+        // Ảnh Gemini được suy ra từ ảnh hiển thị ở scale 1.8.
         const headerSourceHeight = Math.max(
           1,
           Math.floor(displayCanvas.height * 0.28)
@@ -552,26 +455,31 @@ export async function extractAndFilterPages(
           hasLabTitleWords: ["KET", "QUA", "XET", "NGHIEM"].every(word => headerWordSetForLog.has(word))
         });
 
-        // Ảnh gửi Gemini: render trực tiếp từ PDF ở scale 1.35.
-        // Không thu nhỏ từ displayCanvas 1.8 xuống 1.0 vì sẽ làm mềm nét
-        // chữ viết tay, dấu tick và số phân loại nhỏ.
-        const aiViewport = page.getViewport({ scale: 1.35 });
-
-        aiCanvas.width = Math.ceil(aiViewport.width);
-        aiCanvas.height = Math.ceil(aiViewport.height);
+        // Tạo ảnh Gemini từ raster 1.8 đã render thay vì render PDF lần thứ hai.
+        // Giảm kích thước bằng canvas 2D nhanh hơn nhiều so với gọi page.render()
+        // lần nữa, đồng thời vẫn giữ đủ độ phân giải cho chữ viết tay và dấu tick.
+        const aiScale = 1.35 / 1.8;
+        aiCanvas.width = Math.max(1, Math.round(displayCanvas.width * aiScale));
+        aiCanvas.height = Math.max(1, Math.round(displayCanvas.height * aiScale));
 
         aiContext.fillStyle = "#ffffff";
         aiContext.fillRect(0, 0, aiCanvas.width, aiCanvas.height);
-
-        const aiRenderStartedAt = Date.now();
-        await page.render({
-          canvasContext: aiContext,
-          viewport: aiViewport
-        } as any).promise;
-        metrics.renderMs += Date.now() - aiRenderStartedAt;
+        aiContext.imageSmoothingEnabled = true;
+        aiContext.imageSmoothingQuality = "high";
+        aiContext.drawImage(
+          displayCanvas,
+          0,
+          0,
+          displayCanvas.width,
+          displayCanvas.height,
+          0,
+          0,
+          aiCanvas.width,
+          aiCanvas.height
+        );
 
         const aiEncodeStartedAt = Date.now();
-        const base64 = aiCanvas.toDataURL("image/jpeg", 0.78);
+        const base64 = aiCanvas.toDataURL("image/jpeg", 0.80);
         metrics.imageEncodeMs += Date.now() - aiEncodeStartedAt;
 
         return {
@@ -650,9 +558,9 @@ export async function extractAndFilterPages(
      * TỐI ƯU FOOTER OCR:
      * - Các hồ sơ trước: điểm kết thúc chính là trang ngay trước PATIENT_START
      *   kế tiếp, vì vậy không cần OCR footer các trang này.
-     * - Chỉ hồ sơ cuối cùng không có PATIENT_START kế tiếp nên cần tìm patientEnd.
+     * - Chỉ hồ sơ cuối cùng không có PATIENT_START kế tiếp nên cần xác nhận patientEnd.
      * - Các hồ sơ trước kết thúc tại PATIENT_START kế tiếp; phần sau LAB_START bị loại.
-     * - Quét hồ sơ cuối từ cuối PDF trở ngược; trên mỗi trang OCR vùng 40% tính từ mép trên.
+     * - Quét hồ sơ cuối từ cuối PDF trở ngược; OCR toàn trang theo lô nhỏ.
      *
      * LAB_START là ranh giới giữa phiếu khám cần trích xuất và phần phụ lục.
      * Toàn bộ trang từ LAB_START đến trước PATIENT_START tiếp theo được loại.
@@ -705,175 +613,192 @@ export async function extractAndFilterPages(
       excludedAttachmentRanges
     });
 
-    const footerTargetPages: ValidPage[] = finalSegment
+    // Chỉ tìm điểm kết thúc trong phần phiếu khám, không OCR phụ lục xét nghiệm.
+    // Nếu có LAB_START thì trang ngay trước LAB_START là giới hạn tìm kiếm.
+    const finalExamEnd = finalSegment
+      ? (finalSegment.labStart !== undefined
+          ? finalSegment.labStart - 1
+          : finalSegment.end)
+      : -1;
+
+    // Bắt đầu từ 4 trang cuối của phiếu khám; chỉ mở rộng khi chưa tìm thấy.
+    // Giới hạn 10 trang để cân bằng khả năng tìm thấy kết luận và thời gian OCR.
+    const MAX_CONCLUSION_CANDIDATES = 10;
+    const INITIAL_CONCLUSION_CANDIDATES = 4;
+    const CONCLUSION_BATCH_SIZE = Math.min(2, ocrWorkers.length);
+
+    const conclusionCandidatePages: ValidPage[] = finalSegment && finalExamEnd >= finalSegment.start
       ? validPages
-          .slice(finalSegment.start, finalSegment.end + 1)
+          .slice(finalSegment.start, finalExamEnd + 1)
           .reverse()
+          .slice(0, MAX_CONCLUSION_CANDIDATES)
       : [];
 
-    metrics.footerCandidatePages = footerTargetPages.length;
+    metrics.footerCandidatePages = conclusionCandidatePages.length;
 
-    const processFooter = async (
+    /**
+     * OCR TOÀN BỘ trang kết luận từ ảnh displayBase64 đã tạo ở lượt render chính.
+     * Không bỏ vùng đầu trang: mục kết luận có thể xuất hiện ở bất kỳ vị trí nào.
+     * Không gọi pdf.getPage()/page.render() lần thứ hai.
+     */
+    const processConclusionFromExistingImage = async (
       validPage: ValidPage,
       ocrWorker: any
     ): Promise<void> => {
-      const footerStartedAt = Date.now();
-      const page = await pdf.getPage(validPage.pageNumber);
-
-      const footerCanvas = document.createElement("canvas");
-      const sourceCanvas = document.createElement("canvas");
+      const startedAt = Date.now();
+      const conclusionCanvas = document.createElement("canvas");
 
       try {
-        const footerContext = footerCanvas.getContext("2d", {
+        const context = conclusionCanvas.getContext("2d", {
           willReadFrequently: true
         });
-
-        const sourceContext = sourceCanvas.getContext("2d", {
-          willReadFrequently: true
-        });
-
-        if (!footerContext || !sourceContext) {
-          throw new Error("Trình duyệt không thể khởi tạo canvas OCR vùng kết luận.");
+        if (!context) {
+          throw new Error("Trình duyệt không thể khởi tạo canvas OCR kết luận.");
         }
 
-        // Render trang ở scale 1.8; chỉ crop vùng trên 40% để OCR tiêu đề kết luận.
-        const viewport = page.getViewport({ scale: 1.8 });
+        const image = new Image();
+        image.src = validPage.displayBase64;
 
-        sourceCanvas.width = Math.ceil(viewport.width);
-        sourceCanvas.height = Math.ceil(viewport.height);
+        if (typeof image.decode === "function") {
+          await image.decode();
+        } else {
+          await new Promise<void>((resolve, reject) => {
+            image.onload = () => resolve();
+            image.onerror = () => reject(new Error("Không giải mã được ảnh trang PDF."));
+          });
+        }
 
-        sourceContext.fillStyle = "#ffffff";
-        sourceContext.fillRect(0, 0, sourceCanvas.width, sourceCanvas.height);
+        // Giữ toàn bộ trang 0%-100%, chỉ thu nhỏ theo chiều rộng tối đa 1000px.
+        // Đây là bản raster có sẵn nên không phát sinh thêm PDF render.
+        const scale = Math.min(1, 1000 / image.naturalWidth);
+        conclusionCanvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        conclusionCanvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
 
-        const renderStartedAt = Date.now();
-
-        await page.render({
-          canvasContext: sourceContext,
-          viewport
-        } as any).promise;
-
-        metrics.renderMs += Date.now() - renderStartedAt;
-
-        // OCR vùng 0%-40% tính từ mép trên trang (nơi thường có tiêu đề kết luận), chiều rộng tối đa 1000px.
-        const footerSourceY = 0;
-        const footerSourceHeight = Math.max(
-          1,
-          Math.floor(sourceCanvas.height * 0.40)
-        );
-
-        const footerScale = Math.min(1, 1000 / sourceCanvas.width);
-
-        footerCanvas.width = Math.max(
-          1,
-          Math.round(sourceCanvas.width * footerScale)
-        );
-
-        footerCanvas.height = Math.max(
-          1,
-          Math.round(footerSourceHeight * footerScale)
-        );
-
-        footerContext.fillStyle = "#ffffff";
-        footerContext.fillRect(0, 0, footerCanvas.width, footerCanvas.height);
-
-        footerContext.drawImage(
-          sourceCanvas,
-          0,
-          footerSourceY,
-          sourceCanvas.width,
-          footerSourceHeight,
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, conclusionCanvas.width, conclusionCanvas.height);
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = "high";
+        context.drawImage(
+          image,
           0,
           0,
-          footerCanvas.width,
-          footerCanvas.height
+          image.naturalWidth,
+          image.naturalHeight,
+          0,
+          0,
+          conclusionCanvas.width,
+          conclusionCanvas.height
         );
 
-        // Chỉ lưu tín hiệu hình ảnh để tham khảo/debug.
-        // Không dùng chữ ký hoặc dấu đỏ làm điều kiện kết thúc hồ sơ.
-        const visualMarks = detectSignatureAndRedStamp(sourceCanvas);
-
-        validPage.hasSignature = visualMarks.hasSignature;
-        validPage.hasRedStamp = visualMarks.hasRedStamp;
-
-        const footerOcrStartedAt = Date.now();
-
+        const ocrStartedAt = Date.now();
         try {
-          const footerResult = await ocrWorker.recognize(footerCanvas);
-
+          const result = await ocrWorker.recognize(conclusionCanvas);
           metrics.footerOcrCalls++;
+          const conclusionText = result?.data?.text || "";
+          validPage.patientEnd = classifyPatientEnd(
+            conclusionText,
+            validPage.headerText || ""
+          );
 
-          const conclusionRegionText = footerResult?.data?.text || "";
-          const headerText = validPage.headerText || "";
-
-          validPage.patientEnd = classifyPatientEnd(conclusionRegionText, headerText);
-
+          // Chỉ log cờ nhận diện, không log nội dung y tế OCR.
+          const normalized = normalizeOcrText(`${conclusionText} ${validPage.headerText || ""}`);
           console.debug("[KSK Final Patient Detection]", {
             page: validPage.pageNumber,
             patientEnd: validPage.patientEnd,
-            isLabPage: validPage.isLabPage,
-            hasSignature: visualMarks.hasSignature,
-            hasRedStamp: visualMarks.hasRedStamp
+            hasConclusionHeading: ["KET LUAN", "KET LUAN CHUNG", "KET LUAN SUC KHOE", "KET QUA KHAM SUC KHOE"].some(x => normalized.includes(x)),
+            hasOverallClassification: ["PHAN LOAI SUC KHOE", "XEP LOAI SUC KHOE", "PHAN LOAI SK", "PHAN LOAI CHUNG"].some(x => normalized.includes(x)),
+            hasDoctorText: ["BAC SI KHAM", "NGUOI KHAM", "CHU KY BAC SI", "BAC SI"].some(x => normalized.includes(x)),
+            crop: "full-page-100%, max-width-1000px"
           });
-        } catch (ocrError) {
-          console.warn(
-            `Không OCR được vùng kết luận đầu trang ${validPage.pageNumber}:`,
-            ocrError
-          );
         } finally {
-          metrics.footerOcrMs += Date.now() - footerOcrStartedAt;
+          metrics.footerOcrMs += Date.now() - ocrStartedAt;
         }
+      } catch (error) {
+        console.warn(
+          `Không OCR được vùng kết luận trang PDF ${validPage.pageNumber}:`,
+          error
+        );
       } finally {
-        page.cleanup();
-
-        sourceCanvas.width = 0;
-        sourceCanvas.height = 0;
-        footerCanvas.width = 0;
-        footerCanvas.height = 0;
-
-        metrics.pageProcessingMs += Date.now() - footerStartedAt;
+        conclusionCanvas.width = 0;
+        conclusionCanvas.height = 0;
+        metrics.pageProcessingMs += Date.now() - startedAt;
       }
     };
 
-    let footerProcessed = 0;
+    let conclusionPagesProcessed = 0;
     let finalPatientEndFound = false;
 
-    if (footerTargetPages.length > 0) {
-      console.info(
-        `[KSK Final Patient Detection] Bắt đầu quét ngược ${footerTargetPages.length} trang cuối hồ sơ (OCR vùng trên 40%).`
+    if (conclusionCandidatePages.length > 0) {
+      console.info("[KSK Final Patient Detection]", {
+        candidatePages: conclusionCandidatePages.map(page => page.pageNumber),
+        initialCandidates: INITIAL_CONCLUSION_CANDIDATES,
+        maxCandidates: MAX_CONCLUSION_CANDIDATES,
+        source: "existing displayBase64; no second PDF render"
+      });
+
+      const initialCount = Math.min(
+        INITIAL_CONCLUSION_CANDIDATES,
+        conclusionCandidatePages.length
       );
 
-      // Quét tuần tự từ trang cuối trở về đầu hồ sơ cuối.
-      // Dùng một worker để có thể dừng chính xác ngay khi tìm thấy kết luận.
-      const footerWorker = ocrWorkers[0];
+      // OCR theo lô nhỏ tối đa 2 trang: tận dụng worker thứ hai nếu có,
+      // nhưng dừng ngay sau lô đầu tiên phát hiện trang kết luận.
+      for (
+        let batchStart = 0;
+        batchStart < conclusionCandidatePages.length;
+        batchStart += CONCLUSION_BATCH_SIZE
+      ) {
+        const batch = conclusionCandidatePages.slice(
+          batchStart,
+          batchStart + CONCLUSION_BATCH_SIZE
+        );
 
-      for (const validPage of footerTargetPages) {
-        await processFooter(validPage, footerWorker);
-        footerProcessed++;
+        await Promise.all(
+          batch.map((validPage, workerIndex) =>
+            processConclusionFromExistingImage(
+              validPage,
+              ocrWorkers[workerIndex] || ocrWorkers[0]
+            )
+          )
+        );
+        conclusionPagesProcessed += batch.length;
 
-        // patientEnd đầu tiên tìm thấy khi quét ngược chính là điểm kết thúc
-        // cuối cùng của hồ sơ cuối. Không cần OCR các trang trước đó.
-        if (validPage.patientEnd) {
+        const foundPage = batch.find(page => page.patientEnd);
+        if (foundPage) {
           finalPatientEndFound = true;
           console.info(
-            `[KSK Final Patient Detection] Đã tìm thấy điểm kết thúc tại trang PDF ${validPage.pageNumber}; dừng OCR footer.`
+            `[KSK Final Patient Detection] Tìm thấy kết luận tại trang PDF ${foundPage.pageNumber}; đã OCR ${conclusionPagesProcessed} trang.`
           );
           break;
+        }
+
+        if (
+          batchStart + batch.length >= initialCount &&
+          batchStart + batch.length < conclusionCandidatePages.length
+        ) {
+          console.info(
+            `[KSK Final Patient Detection] Chưa thấy kết luận trong ${initialCount} trang cuối; tiếp tục mở rộng tìm kiếm.`
+          );
         }
       }
     }
 
     console.info("[KSK Conclusion OCR Summary]", {
-      finalPatientPages: footerTargetPages.length,
-      footerPagesActuallyProcessed: footerProcessed,
+      finalExamPagesAvailable: finalSegment && finalExamEnd >= finalSegment.start
+        ? finalExamEnd - finalSegment.start + 1
+        : 0,
+      footerCandidatePages: conclusionCandidatePages.length,
+      conclusionPagesActuallyProcessed: conclusionPagesProcessed,
       finalPatientEndFound,
-      footerOcrCalls: metrics.footerOcrCalls
+      footerOcrCalls: metrics.footerOcrCalls,
+      secondPdfRenderCount: 0
     });
 
     /*
      * Kết quả phân đoạn:
      * - Hồ sơ trung gian: kết thúc ngay trước PATIENT_START kế tiếp.
-     * - Hồ sơ cuối: page.tsx sử dụng patientEnd, được nhận diện bằng OCR vùng trên 40% trang.
-     * - Chỉ hồ sơ cuối mới cần OCR footer; không OCR footer toàn bộ PDF.
+     * - Hồ sơ cuối: tìm patientEnd trong tối đa 10 trang cuối của phiếu khám.
+     * - Ảnh render chính được tái sử dụng; không render PDF lần thứ hai.
      */
 
   } finally {
