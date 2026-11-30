@@ -1,9 +1,8 @@
 "use client";
 
 import React, { useState, useMemo, useEffect, useRef } from "react";
-import * as XLSX from "xlsx";
 import { Upload, FileDown, CheckCircle, AlertTriangle, ArrowRight, ArrowLeft, Trash2, X } from "lucide-react";
-import { extractAndFilterPages, ValidPage } from "../lib/pdfProcessor";
+import { extractAndFilterPages, ValidPage, DocumentType } from "../lib/pdfProcessor";
 import { set, get, del } from 'idb-keyval';
 
 interface FieldData {
@@ -53,10 +52,40 @@ const ADULT_CLINICAL_FIELD_ORDER = [
 ];
 const ADULT_CLINICAL_FIELD_SET = new Set(ADULT_CLINICAL_FIELD_ORDER);
 
+const STUDENT_FIELD_ORDER = [
+  "idNumber", "fullName", "gender", "dateOfBirth", "age", "ethnicity",
+  "idIssueDate", "idIssuePlace", "phone", "province", "ward", "addressDetail",
+  "bloodGroup", "schoolCode", "height", "weight", "bmi", "pulse", "bloodPressure",
+  "visionRightWithoutGlasses", "visionLeftWithoutGlasses", "visionRightWithGlasses", "visionLeftWithGlasses",
+  "eyeOtherDiseases", "TAI_TRAI_NOI_THUONG", "TAI_PHAI_NOI_THUONG", "TAI_TRAI_NOI_THAM", "TAI_PHAI_NOI_THAM",
+  "entOtherDiseases", "upperJawExamination", "lowerJawExamination", "dentalOtherDiseases",
+  "prolongedSadnessAnxietyInsomniaNote", "abnormalBehaviorSelfHarmRiskNote", "KET_LUAN_CHUNG",
+  "MEDICAL_HISTORY_NOTE", "referToFacilityDetail"
+];
+const STUDENT_FIELD_LABELS: Record<string, string> = {
+  idNumber: "Số định danh cá nhân / CCCD", fullName: "Họ và tên", gender: "Giới tính",
+  dateOfBirth: "Ngày sinh", age: "Tuổi", ethnicity: "Dân tộc", idIssueDate: "Ngày cấp giấy tờ",
+  idIssuePlace: "Nơi cấp giấy tờ", phone: "Số điện thoại", province: "Tỉnh / thành phố",
+  ward: "Xã / phường", addressDetail: "Địa chỉ chi tiết", bloodGroup: "Nhóm máu",
+  schoolCode: "Mã trường", height: "Chiều cao (cm)", weight: "Cân nặng (kg)", bmi: "Chỉ số BMI",
+  pulse: "Mạch", bloodPressure: "Huyết áp", visionRightWithoutGlasses: "Thị lực mắt phải (không kính)",
+  visionLeftWithoutGlasses: "Thị lực mắt trái (không kính)", visionRightWithGlasses: "Thị lực mắt phải (có kính)",
+  visionLeftWithGlasses: "Thị lực mắt trái (có kính)", eyeOtherDiseases: "Bệnh / kết quả khám mắt",
+  TAI_TRAI_NOI_THUONG: "Thính lực tai trái – nói thường", TAI_PHAI_NOI_THUONG: "Thính lực tai phải – nói thường",
+  TAI_TRAI_NOI_THAM: "Thính lực tai trái – nói thầm", TAI_PHAI_NOI_THAM: "Thính lực tai phải – nói thầm",
+  entOtherDiseases: "Bệnh / kết quả khám tai – mũi – họng", upperJawExamination: "Khám hàm trên",
+  lowerJawExamination: "Khám hàm dưới", dentalOtherDiseases: "Bệnh khác răng – hàm – mặt",
+  prolongedSadnessAnxietyInsomniaNote: "Buồn bã, lo âu kéo dài hoặc mất ngủ",
+  abnormalBehaviorSelfHarmRiskNote: "Hành vi bất thường / nguy cơ tự gây hại",
+  KET_LUAN_CHUNG: "Kết luận chung", MEDICAL_HISTORY_NOTE: "Tiền sử bệnh tật",
+  referToFacilityDetail: "Nội dung chuyển cơ sở khám chữa bệnh"
+};
+
+
 export default function OCRPage() {
   const [allPdfPages, setAllPdfPages] = useState<ValidPage[]>([]);
   const [reconciledData, setReconciledData] = useState<PatientData[]>([]);
-  const [docType, setDocType] = useState("ADULT_18");
+  const [docType, setDocType] = useState<DocumentType>("UNKNOWN");
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState("");
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
@@ -151,6 +180,10 @@ export default function OCRPage() {
         const savedPages = await get('saved_pdf_pages');
         if (savedPages && savedPages.length > 0) {
           setAllPdfPages(savedPages);
+          const restoredType = savedPages.find((page: ValidPage) => page.detectedDocumentType)?.detectedDocumentType
+            || (savedPages.some((page: ValidPage) => page.documentMarker === "STUDENT_START") ? "STUDENT"
+              : savedPages.some((page: ValidPage) => page.documentMarker === "PATIENT_START") ? "ADULT_18" : "UNKNOWN");
+          setDocType(restoredType);
         }
 
         const savedData = await get('saved_reconciled_data');
@@ -197,8 +230,19 @@ export default function OCRPage() {
       });
       const extractMs = Date.now() - extractStartedAt;
       const flatPages: ValidPage[] = result.flat();
+      const detectedType = flatPages.find(page => page.detectedDocumentType)?.detectedDocumentType || "UNKNOWN";
+      setDocType(detectedType);
 
       setAllPdfPages(flatPages);
+
+      if (detectedType === "UNKNOWN") {
+        const hasStudentMarker = flatPages.some(page => page.documentMarker === "STUDENT_START");
+        const hasAdultMarker = flatPages.some(page => page.documentMarker === "PATIENT_START");
+        const reason = hasStudentMarker && hasAdultMarker
+          ? "PDF có marker biểu mẫu người lớn và học sinh cùng lúc."
+          : "Không tìm thấy marker bắt đầu biểu mẫu người lớn hoặc học sinh đủ tin cậy.";
+        setStatus(`⚠️ Đã đọc ${flatPages.length} trang nhưng chưa xác định được loại PDF. ${reason} Vui lòng kiểm tra PDF, không chạy AI để tránh dùng sai schema.`);
+      }
 
       // Phân biệt thời gian bóc tách với thời gian lưu cache để dễ nhận ra nút thắt.
       setStatus(`Đã bóc tách ${flatPages.length} trang có dữ liệu. Đang lưu phiên làm việc...`);
@@ -216,7 +260,16 @@ export default function OCRPage() {
       ]);
       console.groupEnd();
 
-      setStatus(`✅ Đã xử lý xong. Lọc được ${flatPages.length} trang có dữ liệu (${(uploadTotalMs / 1000).toFixed(1)} giây).`);
+      if (detectedType !== "UNKNOWN") {
+        setStatus(`✅ Đã xử lý xong ${detectedType === "STUDENT" ? "biểu mẫu học sinh" : "biểu mẫu người lớn"}. Lọc được ${flatPages.length} trang có dữ liệu (${(uploadTotalMs / 1000).toFixed(1)} giây).`);
+      } else {
+        const hasStudentMarker = flatPages.some(page => page.documentMarker === "STUDENT_START");
+        const hasAdultMarker = flatPages.some(page => page.documentMarker === "PATIENT_START");
+        const reason = hasStudentMarker && hasAdultMarker
+          ? "PDF có marker biểu mẫu người lớn và học sinh cùng lúc."
+          : "Không tìm thấy marker bắt đầu biểu mẫu người lớn hoặc học sinh đủ tin cậy.";
+        setStatus(`⚠️ Đã lưu ${flatPages.length} trang nhưng chưa xác định được loại PDF. ${reason} Không thể chạy AI an toàn.`);
+      }
     } catch (error: any) {
       setStatus(`❌ Lỗi đọc PDF: ${error.message}`);
     } finally {
@@ -263,6 +316,10 @@ export default function OCRPage() {
   // --- 5. HÀM XỬ LÝ AI ---
   async function runDualAI() {
     if (allPdfPages.length === 0 || loading) return;
+    if (docType === "UNKNOWN") {
+      setStatus("❌ Chưa xác định được loại PDF. Vui lòng tải lại file hoặc kiểm tra OCR header trước khi chạy AI.");
+      return;
+    }
     const aiRunStartedAt = Date.now();
     setLoading(true);
     setReconciledData([]);
@@ -278,6 +335,7 @@ export default function OCRPage() {
       const allM1Patients: any[] = [];
       const allM2Patients: any[] = [];
       let adultRanges: Array<{ id: number; start: number; end: number }> = [];
+      let studentRangesForReconciliation: Array<{ id: number; start: number; end: number }> = [];
       let skippedIncompleteNotice = "";
 
       
@@ -551,37 +609,127 @@ if (docType === "ADULT_18") {
     cursor = lastRangeIndex;
   }
       } else {
-        // Giữ nguyên luồng chia lô AI cũ cho loại hồ sơ học sinh.
-        const totalBatches = Math.ceil(allPdfPages.length / BATCH_SIZE);
-        const toValidPage = (value: any, fallback: number) => {
-          const n = Number(value);
-          return Number.isInteger(n) && n >= 0 ? n : fallback;
-        };
-        for (let offset = 0; offset < allPdfPages.length; offset += BATCH_SIZE) {
-          const currentBatch = Math.floor(offset / BATCH_SIZE) + 1;
-          setStatus(`🧠 Đang gửi AI xử lý đợt ${currentBatch}/${totalBatches}...`);
-          const batchPages = allPdfPages.slice(offset, offset + BATCH_SIZE);
+        // STUDENT: phân đoạn bằng STUDENT_START trước, sau đó gom nhiều hồ sơ
+        // liên tiếp vào một request, không bao giờ cắt đôi hồ sơ.
+        const studentStarts = allPdfPages
+          .map((page, index) => page.documentMarker === "STUDENT_START" ? index : -1)
+          .filter(index => index >= 0);
+
+        if (studentStarts.length === 0) {
+          throw new Error("Không tìm thấy STUDENT_START. Không thể phân đoạn hồ sơ học sinh an toàn.");
+        }
+
+        const leadingPagesNotice = studentStarts[0] > 0
+          ? ` Đã bỏ qua ${studentStarts[0]} trang đầu PDF trước hồ sơ học sinh đầu tiên.`
+          : "";
+
+        const studentRanges: Array<{ id: number; start: number; end: number }> = [];
+        const skippedStudentStarts: number[] = [];
+        studentStarts.forEach((start, id) => {
+          const nextStart = studentStarts[id + 1] ?? allPdfPages.length;
+          let end = nextStart - 1;
+          if (id === studentStarts.length - 1) {
+            const detectedEnd = allPdfPages.findIndex((page, index) =>
+              index >= start && index < nextStart && page.patientEnd === true
+            );
+            if (detectedEnd < 0) {
+              skippedStudentStarts.push(allPdfPages[start].pageNumber);
+              return;
+            }
+            end = detectedEnd;
+          }
+          studentRanges.push({ id, start, end });
+        });
+
+        if (studentRanges.length === 0) {
+          throw new Error(`Không xác định được hồ sơ học sinh hoàn chỉnh. Hồ sơ cuối file bắt đầu tại trang PDF ${skippedStudentStarts[0] ?? "không rõ"} chưa nhận diện được trang kết luận bác sĩ.`);
+        }
+
+        skippedIncompleteNotice = skippedStudentStarts.length
+          ? ` Đã bỏ qua ${skippedStudentStarts.length} hồ sơ cuối file chưa nhận diện được trang kết luận (trang PDF ${skippedStudentStarts.join(", ")}).`
+          : "";
+
+        const getStudentAiPages = (range: { id: number; start: number; end: number }) =>
+          allPdfPages.slice(range.start, range.end + 1).filter(page => page.isLabPage !== true);
+
+        for (const range of studentRanges) {
+          const count = getStudentAiPages(range).length;
+          if (count === 0) throw new Error(`Hồ sơ học sinh bắt đầu ở trang PDF ${allPdfPages[range.start].pageNumber} không còn trang khám để gửi AI.`);
+          if (count > MAX_AI_PAGES_PER_PATIENT) throw new Error(`Hồ sơ học sinh bắt đầu ở trang PDF ${allPdfPages[range.start].pageNumber} có ${count} trang khám, vượt giới hạn ${MAX_AI_PAGES_PER_PATIENT}. Hệ thống không tự cắt hồ sơ.`);
+        }
+
+        let cursor = 0;
+        let batchNumber = 0;
+        while (cursor < studentRanges.length) {
+          let next = cursor;
+          let pageCount = 0;
+          while (next < studentRanges.length) {
+            const count = getStudentAiPages(studentRanges[next]).length;
+            if (pageCount + count > BATCH_SIZE) break;
+            pageCount += count;
+            next++;
+          }
+          if (next === cursor) throw new Error("Không thể tạo lô hồ sơ học sinh hợp lệ trong giới hạn 15 trang.");
+
+          const batchRanges = studentRanges.slice(cursor, next);
+          const batchPages: ValidPage[] = [];
+          const requestRanges = batchRanges.map(range => {
+            const pages = getStudentAiPages(range);
+            const localStart = batchPages.length;
+            batchPages.push(...pages);
+            return {
+              segment_index: range.id,
+              page_start: localStart,
+              page_end: localStart + pages.length - 1
+            };
+          });
+
+          batchNumber++;
+          setStatus(`🧠 Đang xử lý nhóm học sinh ${batchNumber} — ${batchRanges.length} hồ sơ, ${batchPages.length}/15 trang cho M1 và M2...${batchNumber === 1 ? leadingPagesNotice : ""}`);
           const batchStartedAt = Date.now();
           const [res1, res2] = await Promise.all([
-            fetchWithRetry("MODEL_1", batchPages, 3),
-            fetchWithRetry("MODEL_2", batchPages, 3)
+            fetchWithRetry("MODEL_1", batchPages, 3, requestRanges),
+            fetchWithRetry("MODEL_2", batchPages, 3, requestRanges)
           ]);
-          console.info("[KSK Performance] Dual AI batch completed", {
-            batch: currentBatch,
+
+          const mapStudentRecords = (response: any, model: string) => {
+            const records = Array.isArray(response?.patients) ? response.patients : [];
+            const bySegment = new Map<number, any>();
+            for (const record of records) {
+              const id = Number(record?.segment_index);
+              if (!requestRanges.some(r => r.segment_index === id) || bySegment.has(id)) continue;
+              const trusted = batchRanges.find(r => r.id === id);
+              if (!trusted) continue;
+              bySegment.set(id, {
+                ...record,
+                page_start: trusted.start,
+                page_end: trusted.end,
+                _sourceModel: model,
+                _segmentIndex: id
+              });
+            }
+            return bySegment;
+          };
+
+          const mappedM1 = mapStudentRecords(res1, "M1");
+          const mappedM2 = mapStudentRecords(res2, "M2");
+          for (const range of batchRanges) {
+            const p1 = mappedM1.get(range.id);
+            const p2 = mappedM2.get(range.id);
+            if (p1) allM1Patients.push(p1);
+            if (p2) allM2Patients.push(p2);
+          }
+          console.info("[KSK Performance] Student AI batch completed", {
+            batch: batchNumber,
+            students: batchRanges.length,
             pages: batchPages.length,
+            m1Returned: mappedM1.size,
+            m2Returned: mappedM2.size,
             wallTimeMs: Date.now() - batchStartedAt
           });
-          const adjustRanges = (patients: any[], model: string) => (Array.isArray(patients) ? patients : [])
-            .map((p: any) => {
-              const localStart = toValidPage(p.page_start, -1);
-              const localEnd = toValidPage(p.page_end, -1);
-              if (localStart < 0 || localEnd < localStart || localStart >= batchPages.length) return null;
-              return { ...p, page_start: localStart + offset, page_end: Math.min(localEnd, batchPages.length - 1) + offset, _sourceModel: model };
-            })
-            .filter(Boolean);
-          allM1Patients.push(...adjustRanges(res1.patients, "M1"));
-          allM2Patients.push(...adjustRanges(res2.patients, "M2"));
+          cursor = next;
         }
+        studentRangesForReconciliation = studentRanges;
       }
 
       setStatus("🔄 Đang đối chiếu độc lập kết quả M1 và M2...");
@@ -614,44 +762,19 @@ if (docType === "ADULT_18") {
           };
         });
       } else {
-        // Logic ghép cũ cho hồ sơ học sinh: ghép cùng mô hình theo định danh mạnh, rồi đối chiếu M1/M2 theo vùng trang.
-        const mergeAdjacentByIdentity = (records: any[]) => {
-          const sorted = [...records].sort((a, b) => a.page_start - b.page_start);
-          const merged: any[] = [];
-          for (const record of sorted) {
-            const previous = merged[merged.length - 1];
-            if (previous && record.page_start <= previous.page_end + 2 && hasStrongIdentity(previous, record)) {
-              previous.page_end = Math.max(previous.page_end, record.page_end);
-              Object.keys(record).forEach(key => { if (!previous[key] && record[key]) previous[key] = record[key]; });
-            } else merged.push({ ...record });
-          }
-          return merged;
-        };
-        const m1 = mergeAdjacentByIdentity(allM1Patients);
-        const m2 = mergeAdjacentByIdentity(allM2Patients);
-        const candidatePairs: Array<{ i: number; j: number; overlap: number }> = [];
-        m1.forEach((a, i) => m2.forEach((b, j) => {
-          const overlap = Math.max(0, Math.min(a.page_end, b.page_end) - Math.max(a.page_start, b.page_start) + 1);
-          if (overlap > 0) candidatePairs.push({ i, j, overlap });
-        }));
-        candidatePairs.sort((a, b) => b.overlap - a.overlap);
-        const pairedM1 = new Set<number>();
-        const pairedM2 = new Set<number>();
-        for (const pair of candidatePairs) {
-          if (pairedM1.has(pair.i) || pairedM2.has(pair.j)) continue;
-          const a = m1[pair.i], b = m2[pair.j];
-          const idA = getId(a), idB = getId(b), nameA = getName(a), nameB = getName(b), dobA = getDob(a), dobB = getDob(b);
-          const sameId = !!idA && !!idB && idA === idB;
-          const identityConflict = (!!idA && !!idB && idA !== idB) ||
-            (!sameId && !!nameA && !!nameB && nameA !== nameB) ||
-            (!sameId && !!nameA && !!nameB && nameA === nameB && !!dobA && !!dobB && dobA !== dobB);
-          if (identityConflict) continue;
-          pairedM1.add(pair.i); pairedM2.add(pair.j);
-          groups.push({ a, b, start: Math.min(a.page_start, b.page_start), end: Math.max(a.page_end, b.page_end) });
-        }
-        m1.forEach((a, i) => { if (!pairedM1.has(i)) groups.push({ a, b: null, start: a.page_start, end: a.page_end, warning: "Chỉ có kết quả từ M1 hoặc chưa tìm được bản ghi đối chiếu; cần kiểm tra ảnh." }); });
-        m2.forEach((b, j) => { if (!pairedM2.has(j)) groups.push({ a: null, b, start: b.page_start, end: b.page_end, warning: "Chỉ có kết quả từ M2 hoặc chưa tìm được bản ghi đối chiếu; cần kiểm tra ảnh." }); });
-        groups.sort((a, b) => a.start - b.start);
+        // Mỗi request student tương ứng đúng một hồ sơ OCR; ghép theo _segmentIndex,
+        // tránh việc cùng học sinh bị tách/ghép sai vì tên hoặc page overlap.
+        const studentRanges = studentRangesForReconciliation;
+        const m1BySegment = new Map<number, any>(allM1Patients.map(p => [p._segmentIndex, p]));
+        const m2BySegment = new Map<number, any>(allM2Patients.map(p => [p._segmentIndex, p]));
+        groups = studentRanges.map(range => {
+          const a = m1BySegment.get(range.id) || null;
+          const b = m2BySegment.get(range.id) || null;
+          return {
+            a, b, start: range.start, end: range.end,
+            warning: !a || !b ? "Một trong hai mô hình không trả về hồ sơ học sinh này. Cần kiểm tra ảnh gốc." : ""
+          };
+        });
       }
 
       const allReconciledData: PatientData[] = groups.map((group, index) => {
@@ -665,6 +788,11 @@ if (docType === "ADULT_18") {
 
         let allKeys = Array.from(new Set([...Object.keys(p1), ...Object.keys(p2)]));
         allKeys = allKeys.filter(key => !["_id", "page_start", "page_end", "segment_index", "SO_TRANG_PDF", "_sourceModel", "_segmentIndex"].includes(key));
+        if (docType === "STUDENT") {
+          allKeys = Array.from(new Set([...STUDENT_FIELD_ORDER, ...allKeys]));
+          const fieldOrder = new Map(STUDENT_FIELD_ORDER.map((key, index) => [key, index]));
+          allKeys.sort((a, b) => (fieldOrder.get(a) ?? 10000) - (fieldOrder.get(b) ?? 10000));
+        }
         if (docType === "ADULT_18") {
           // Luôn tạo đủ các trường lâm sàng của mẫu, kể cả khi cả hai model không trả về giá trị;
           // các ô thiếu dữ liệu sẽ để trống chứ không tự bịa nội dung.
@@ -672,17 +800,19 @@ if (docType === "ADULT_18") {
           const fieldOrder = new Map(ADULT_CLINICAL_FIELD_ORDER.map((key, index) => [key, index]));
           allKeys.sort((a, b) => (fieldOrder.get(a) ?? 10000) - (fieldOrder.get(b) ?? 10000));
         }
-        if (!allKeys.includes("KET_QUA_KHAM_SAN_PHU_KHOA")) allKeys.push("KET_QUA_KHAM_SAN_PHU_KHOA");
-        if (!allKeys.includes("KHAM_SAN_PHU_KHOA_PL")) allKeys.push("KHAM_SAN_PHU_KHOA_PL");
-        allKeys = allKeys.filter(k => k !== "KET_QUA_KHAM_SAN_PHU_KHOA" && k !== "KHAM_SAN_PHU_KHOA_PL");
-        let insertIndex = allKeys.indexOf("KHAM_DA_LIEU_PL");
-        if (insertIndex === -1) insertIndex = allKeys.indexOf("DA_LIEU_PL");
-        if (insertIndex === -1) insertIndex = allKeys.indexOf("DA_LIEU");
-        if (insertIndex !== -1) allKeys.splice(insertIndex + 1, 0, "KET_QUA_KHAM_SAN_PHU_KHOA", "KHAM_SAN_PHU_KHOA_PL");
-        else {
-          const matIndex = allKeys.indexOf("MAT");
-          if (matIndex !== -1) allKeys.splice(matIndex, 0, "KET_QUA_KHAM_SAN_PHU_KHOA", "KHAM_SAN_PHU_KHOA_PL");
-          else allKeys.push("KET_QUA_KHAM_SAN_PHU_KHOA", "KHAM_SAN_PHU_KHOA_PL");
+        if (docType === "ADULT_18") {
+          if (!allKeys.includes("KET_QUA_KHAM_SAN_PHU_KHOA")) allKeys.push("KET_QUA_KHAM_SAN_PHU_KHOA");
+          if (!allKeys.includes("KHAM_SAN_PHU_KHOA_PL")) allKeys.push("KHAM_SAN_PHU_KHOA_PL");
+          allKeys = allKeys.filter(k => k !== "KET_QUA_KHAM_SAN_PHU_KHOA" && k !== "KHAM_SAN_PHU_KHOA_PL");
+          let insertIndex = allKeys.indexOf("KHAM_DA_LIEU_PL");
+          if (insertIndex === -1) insertIndex = allKeys.indexOf("DA_LIEU_PL");
+          if (insertIndex === -1) insertIndex = allKeys.indexOf("DA_LIEU");
+          if (insertIndex !== -1) allKeys.splice(insertIndex + 1, 0, "KET_QUA_KHAM_SAN_PHU_KHOA", "KHAM_SAN_PHU_KHOA_PL");
+          else {
+            const matIndex = allKeys.indexOf("MAT");
+            if (matIndex !== -1) allKeys.splice(matIndex, 0, "KET_QUA_KHAM_SAN_PHU_KHOA", "KHAM_SAN_PHU_KHOA_PL");
+            else allKeys.push("KET_QUA_KHAM_SAN_PHU_KHOA", "KHAM_SAN_PHU_KHOA_PL");
+          }
         }
 
         allKeys.forEach(key => {
@@ -922,20 +1052,69 @@ if (worksheet.pageSetup) {
         return;
       }
 
-      // Giữ nguyên cách xuất cũ cho loại hồ sơ học sinh, không áp mẫu người lớn.
-      const exportArr = reconciledData.map(p => {
-        const row: any = {};
-        Object.keys(p || {}).forEach(k => {
-          if (k !== "_id" && k !== "patientImages" && k !== "_groupingWarning") {
-            row[k] = p[k]?.final || "";
+      // STUDENT: dùng workbook cố định để thứ tự cột/mã trường luôn ổn định
+      // cho Chrome Extension. Không tạo header động theo những trường Gemini trả về.
+      const templateResponse = await fetch("/templates/form-hocsinh.xlsx");
+      if (!templateResponse.ok) {
+        throw new Error("Không tải được mẫu Excel học sinh. Hãy đặt form-hocsinh.xlsx tại public/templates/form-hocsinh.xlsx.");
+      }
+
+      const ExcelJSModule: any = await import("exceljs");
+      const ExcelJS = ExcelJSModule.default || ExcelJSModule;
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(await templateResponse.arrayBuffer());
+      const worksheet = workbook.getWorksheet("Hoc_sinh") || workbook.worksheets[0];
+      if (!worksheet) throw new Error("File mẫu học sinh không có sheet dữ liệu.");
+
+      const dataStartRow = 4; // Hàng 1: tên cột; 2: mã trường; 3: hướng dẫn.
+      const fieldKeyRow = worksheet.getRow(2);
+      const requiredLastRow = dataStartRow + reconciledData.length - 1;
+
+      // Sao chép định dạng hàng dữ liệu mẫu cho các dòng mới nếu số học sinh vượt mẫu.
+      const templateDataRow = worksheet.getRow(4);
+      for (let rowNumber = 4; rowNumber <= requiredLastRow; rowNumber++) {
+        const outputRow = worksheet.getRow(rowNumber);
+        if (rowNumber > worksheet.rowCount) {
+          outputRow.height = templateDataRow.height;
+          for (let col = 1; col <= worksheet.columnCount; col++) {
+            outputRow.getCell(col).style = JSON.parse(JSON.stringify(templateDataRow.getCell(col).style || {}));
           }
-        });
-        return row;
+        }
+      }
+
+      const getFinalValue = (value: any) => {
+        if (value && typeof value === "object" && "final" in value) return value.final ?? "";
+        if (value === null || value === undefined) return "";
+        return value;
+      };
+
+      reconciledData.forEach((patient, patientIndex) => {
+        const outputRow = worksheet.getRow(dataStartRow + patientIndex);
+        for (let col = 1; col <= worksheet.columnCount; col++) {
+          const key = String(fieldKeyRow.getCell(col).value ?? "").trim();
+          if (col === 1 || !key) {
+            outputRow.getCell(col).value = col === 1 ? patientIndex + 1 : "";
+            continue;
+          }
+          outputRow.getCell(col).value = getFinalValue(patient[key]);
+        }
       });
-      const ws = XLSX.utils.json_to_sheet(exportArr);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "KhamSucKhoe");
-      XLSX.writeFile(wb, "Data_KhamSucKhoe.xlsx");
+
+      worksheet.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3, column: worksheet.columnCount } };
+      worksheet.pageSetup.printArea = `A1:${worksheet.getColumn(worksheet.columnCount).letter}${requiredLastRow}`;
+      const output = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([new Uint8Array(output as any)], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "KSK_HocSinh_Theo_Mau.xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setStatus(`✅ Đã xuất ${reconciledData.length} hồ sơ học sinh theo mẫu cố định dành cho Extension.`);
     } catch (error: any) {
       console.error("Lỗi xuất Excel:", error);
       setStatus(`❌ Không thể xuất Excel: ${error?.message || "Lỗi không xác định"}`);
@@ -945,7 +1124,7 @@ if (worksheet.pageSetup) {
   const isWorkspaceReady = reconciledData.length > 0;
   const currentPatientData = isWorkspaceReady ? reconciledData[patientIndex] : null;
   const currentImageUrl = allPdfPages[globalImageIndex]?.displayBase64 || "";
-  const patientName = currentPatientData?.HO_TEN?.final || currentPatientData?.HO_TEN?.m1 || `Bệnh nhân #${patientIndex + 1}`;
+  const patientName = currentPatientData?.HO_TEN?.final || currentPatientData?.HO_TEN?.m1 || currentPatientData?.fullName?.final || currentPatientData?.fullName?.m1 || `Hồ sơ #${patientIndex + 1}`;
 
   return (
     <div style={{ padding: "20px", fontFamily: "sans-serif", maxWidth: "1600px", margin: "0 auto" }}>
@@ -959,7 +1138,7 @@ if (worksheet.pageSetup) {
             <input type="file" accept="application/pdf" onChange={handleFileUpload} style={{ display: "none" }} />
           </label>
           
-          {allPdfPages.length > 0 && !isWorkspaceReady && (
+          {allPdfPages.length > 0 && docType !== "UNKNOWN" && !isWorkspaceReady && (
             <button 
               onClick={runDualAI} 
               disabled={loading} 
@@ -989,7 +1168,7 @@ if (worksheet.pageSetup) {
       </div>
 
       <div style={{ marginBottom: "20px", padding: "10px", background: "#f3f4f6", borderRadius: "8px" }}>
-        <strong>Trạng thái: </strong> {status || "Chưa có file nào được tải lên."}
+        <strong>Trạng thái: </strong> {status || "Chưa có file nào được tải lên."}{docType !== "UNKNOWN" && <span style={{ marginLeft: 10, fontWeight: 600, color: docType === "STUDENT" ? "#7c3aed" : "#047857" }}>({docType === "STUDENT" ? "PDF học sinh" : "PDF người lớn"})</span>}
       </div>
 
       {loading && (
@@ -1007,7 +1186,7 @@ if (worksheet.pageSetup) {
               Danh sách ({reconciledData.length})
             </h3>
             {reconciledData.map((p, idx) => {
-              const name = p.HO_TEN?.final || p.HO_TEN?.m1 || `Bệnh nhân #${idx + 1}`;
+              const name = p.HO_TEN?.final || p.HO_TEN?.m1 || p.fullName?.final || p.fullName?.m1 || `Hồ sơ #${idx + 1}`;
               // Trạng thái biểu tượng phải dùng đúng cùng tiêu chí với totalConflicts/nút Xuất Excel:
               // chỉ tính các trường thực sự hiển thị và cần người dùng xử lý.
               // Trước đây đoạn này tính cả trường hành chính/metadata bị ẩn, khiến người dùng
@@ -1158,7 +1337,9 @@ if (worksheet.pageSetup) {
                ref={formScrollRef} 
                style={{ flex: 1, overflowY: "auto", padding: "15px", display: "flex", flexDirection: "column", gap: "15px" }}
              >
-               {Object.keys(currentPatientData || {}).map(key => {
+               {(docType === "STUDENT"
+                 ? [...STUDENT_FIELD_ORDER, ...Object.keys(currentPatientData || {}).filter(key => !STUDENT_FIELD_ORDER.includes(key))]
+                 : Object.keys(currentPatientData || {})).map(key => {
                  if (key === "_id" || key === "patientImages" || key === "_groupingWarning") return null;
                  if (docType === "ADULT_18" && (ADMINISTRATIVE_FIELDS.has(key) || !ADULT_CLINICAL_FIELD_SET.has(key))) return null;
                  const field = currentPatientData[key];
@@ -1172,7 +1353,7 @@ if (worksheet.pageSetup) {
                      border: isAgreed ? "none" : "1px solid #fca5a5"
                    }}>
                      <label style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", fontWeight: "bold", color: "#4b5563", marginBottom: "8px" }}>
-                       {key}
+                       {(docType === "STUDENT" ? (STUDENT_FIELD_LABELS[key] || key) : key)}
                        {!isAgreed && <span style={{ color: "#ef4444", fontSize: "11px", fontWeight: "bold" }}>Bất đồng</span>}
                      </label>
                      

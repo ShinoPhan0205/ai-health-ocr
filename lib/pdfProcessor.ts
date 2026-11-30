@@ -4,7 +4,8 @@ import * as pdfjsLib from "pdfjs-dist";
 // Dùng worker cùng phiên bản với pdfjs-dist đang cài trong dự án.
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
 
-export type DocumentMarker = "PATIENT_START" | "LAB_START" | null;
+export type DocumentType = "ADULT_18" | "STUDENT" | "UNKNOWN";
+export type DocumentMarker = "PATIENT_START" | "STUDENT_START" | "LAB_START" | null;
 
 export interface PdfProcessingMetrics {
   pdfLoadMs: number;
@@ -24,6 +25,8 @@ export interface PdfProcessingMetrics {
 }
 
 export interface ValidPage {
+  /** Loại biểu mẫu nhận diện từ OCR đầu trang; đồng nhất theo PDF. */
+  detectedDocumentType?: DocumentType;
   /** Số trang gốc trong PDF, bắt đầu từ 1. */
   pageNumber: number;
   /** Ảnh JPEG chất lượng tối ưu để gửi Gemini. */
@@ -85,57 +88,49 @@ function normalizeOcrText(value: string): string {
 }
 
 function classifyHeader(text: string): DocumentMarker {
-  // Chuẩn hóa TOÀN BỘ văn bản OCR trước khi phân loại:
-  // bỏ dấu tiếng Việt, dấu câu/ký tự đặc biệt, chuyển thành chữ hoa,
-  // rồi chỉ làm việc với danh sách từ đã được tách bằng khoảng trắng.
   const normalized = normalizeOcrText(text);
   const words = normalized.split(/\s+/).filter(Boolean);
   const wordSet = new Set(words);
+  const hasAllWords = (tokens: string[]) => tokens.every(token => wordSet.has(token));
+  const countWords = (tokens: string[]) => tokens.filter(token => wordSet.has(token)).length;
 
-  // Chỉ dùng khớp từ nguyên vẹn sau chuẩn hóa. Không so khớp nguyên câu,
-  // vì dấu câu, xuống dòng và dấu tiếng Việt không còn ảnh hưởng ở bước này.
-  const hasAllWords = (tokens: string[]) =>
-    tokens.every(token => wordSet.has(token));
-  const countWords = (tokens: string[]) =>
-    tokens.filter(token => wordSet.has(token)).length;
-
-  // 1) Nhận diện phiếu xét nghiệm trước. Cần đủ các từ khóa cốt lõi,
-  // không dựa vào dấu câu hoặc thứ tự trình bày.
+  // Phiếu xét nghiệm được nhận diện trước để không nhầm với phiếu khám.
   const hasLabTitle =
-    hasAllWords(["KET", "QUA", "XET", "NGHIEM"]) ||
-    hasAllWords(["PHIEU", "XET", "NGHIEM"]);
+    hasAllWords(["PHIEU", "KET", "QUA", "XET", "NGHIEM"]) ||
+    hasAllWords(["PHIEU", "XET", "NGHIEM"]) ||
+    hasAllWords(["KET", "QUA", "XET", "NGHIEM"]);
   if (hasLabTitle) return "LAB_START";
 
-  // 2) Loại trừ tiêu đề phiếu cận lâm sàng độc lập.
+  // Không nhận các tiêu đề cận lâm sàng riêng lẻ là trang bắt đầu hồ sơ.
   const hasDiagnosticTitle =
-    (hasAllWords(["KET", "QUA"]) && hasAllWords(["SIEU", "AM"])) ||
-    (hasAllWords(["KET", "QUA"]) && hasAllWords(["X", "QUANG"])) ||
-    (hasAllWords(["KET", "QUA"]) && hasAllWords(["DIEN", "TIM"])) ||
+    (wordSet.has("KET") && wordSet.has("QUA") && wordSet.has("SIEU") && wordSet.has("AM")) ||
+    (wordSet.has("KET") && wordSet.has("QUA") && wordSet.has("X") && wordSet.has("QUANG")) ||
+    (wordSet.has("KET") && wordSet.has("QUA") && wordSet.has("DIEN") && wordSet.has("TIM")) ||
     (hasAllWords(["CHAN", "DOAN", "HINH", "ANH"]) && wordSet.has("PHIEU"));
   if (hasDiagnosticTitle) return null;
 
-  // 3) Tiêu đề giấy khám sức khỏe. Sau chuẩn hóa, dấu câu và dấu tiếng Việt
-  // không còn ảnh hưởng. Chấp nhận 3/4 từ cốt lõi, nhưng bắt buộc có KHAM + KHOE.
-  const titleTokens = ["GIAY", "KHAM", "SUC", "KHOE"];
-  const titleScore = countWords(titleTokens);
-  const hasHealthTitle = titleScore >= 3 &&
+  const hasHealthTitle = countWords(["GIAY", "KHAM", "SUC", "KHOE"]) >= 3 &&
     wordSet.has("KHAM") && wordSet.has("KHOE");
+  if (!hasHealthTitle) return null;
 
-  // 4) KHÔNG bắt buộc OCR phải đọc được số 18. Thực tế số này thường bị
-  // nhận thành ký tự khác hoặc mất hẳn dù tiêu đề vẫn đọc rõ. Dùng các từ
-  // chỉ đối tượng người trưởng thành để xác nhận thay thế.
-  const adultTokens = ["NGUOI", "TU", "DU", "TUOI", "TRO", "LEN"];
-  const adultContextScore = countWords(adultTokens);
-  const hasAdultContext = adultContextScore >= 2 &&
-    ["NGUOI", "DU", "TUOI"].some(token => wordSet.has(token));
+  // HỌC SINH: cần có ngữ cảnh tuổi dưới 18 và điểm bắt đầu dải tuổi.
+  // Chấp nhận OCR đọc 06 thành 6/O6/O; không dùng riêng từ "định kỳ"
+  // vì cả biểu mẫu người lớn và học sinh đều có cụm này.
+  const hasUnder18 = wordSet.has("DUOI") && wordSet.has("18") && wordSet.has("TUOI");
+  const hasAgeLowerBound =
+    wordSet.has("06") || wordSet.has("6") || wordSet.has("O6") ||
+    (wordSet.has("TU") && wordSet.has("DU") && (wordSet.has("NGUOI") || wordSet.has("DUNG")));
+  const studentTitleContext =
+    hasUnder18 && hasAgeLowerBound &&
+    (wordSet.has("DEN") || wordSet.has("DUNG") || wordSet.has("NGUOI"));
+  if (studentTitleContext) return "STUDENT_START";
 
-  // Một số bản in chỉ OCR rõ cụm "định kỳ"; cho phép dùng làm ngữ cảnh
-  // bổ sung khi tiêu đề giấy khám sức khỏe đã khớp ít nhất 3/4 từ.
-  const hasPeriodicContext = wordSet.has("DINH") && wordSet.has("KY");
-
-  if (hasHealthTitle && (hasAdultContext || hasPeriodicContext)) {
-    return "PATIENT_START";
-  }
+  // NGƯỜI LỚN: yêu cầu có dấu hiệu đủ 18 tuổi trở lên. Không dùng riêng
+  // "định kỳ" làm điều kiện vì tiêu đề học sinh cũng có cụm "khám sức khỏe định kỳ".
+  const hasAdultAgePhrase =
+    wordSet.has("18") && wordSet.has("TUOI") &&
+    (wordSet.has("TRO") || wordSet.has("LEN") || (wordSet.has("TU") && wordSet.has("DU")));
+  if (hasAdultAgePhrase) return "PATIENT_START";
 
   return null;
 }
@@ -315,7 +310,7 @@ interface PatientPageSegment {
  */
 function getPatientSegments(pages: ValidPage[]): PatientPageSegment[] {
   const starts = pages
-    .map((page, index) => page.documentMarker === "PATIENT_START" ? index : -1)
+    .map((page, index) => (page.documentMarker === "PATIENT_START" || page.documentMarker === "STUDENT_START") ? index : -1)
     .filter(index => index >= 0);
 
   return starts.map((start, index) => {
@@ -337,10 +332,10 @@ function getPatientSegments(pages: ValidPage[]): PatientPageSegment[] {
 
 /**
  * Đọc PDF scan:
- * - OCR đầu trang để tìm PATIENT_START và LAB_START.
- * - Chỉ OCR vùng trên 40% của các trang hồ sơ cuối, quét ngược đến khi tìm thấy patientEnd.
- * - Các hồ sơ trước kết thúc tại PATIENT_START kế tiếp, không cần OCR footer.
- * - LAB_START đánh dấu phần phụ lục; toàn bộ trang từ đó đến hồ sơ kế tiếp bị loại.
+ * - OCR đầu trang để tìm PATIENT_START, STUDENT_START và LAB_START.
+ * - Các hồ sơ được phân đoạn theo marker bắt đầu kế tiếp; không giả định số trang cố định.
+ * - Chỉ OCR bổ sung vùng kết luận của hồ sơ cuối để tìm patientEnd.
+ * - Loại từng trang xét nghiệm được nhận diện rõ; không loại hàng loạt phần còn lại của hồ sơ.
  *
  * Không giả định số trang cố định cho mỗi bệnh nhân.
  */
@@ -543,6 +538,7 @@ export async function extractAndFilterPages(
         console.info("[KSK Header Marker]", {
           page: pageNumber,
           marker: documentMarker || "NONE",
+          detectedType: documentMarker === "STUDENT_START" ? "STUDENT" : documentMarker === "PATIENT_START" ? "ADULT_18" : "UNKNOWN",
           headerOcrChars: headerText.length,
           normalizedTitleWords: ["GIAY", "KHAM", "SUC", "KHOE"].filter(word => headerWordSetForLog.has(word)),
           has18Token: ["18", "I8", "L8", "IB", "1B"].some(word => headerWordSetForLog.has(word)),
@@ -576,6 +572,7 @@ export async function extractAndFilterPages(
 
         return {
           pageNumber,
+          detectedDocumentType: documentMarker === "STUDENT_START" ? "STUDENT" : documentMarker === "PATIENT_START" ? "ADULT_18" : undefined,
           base64,
           displayBase64,
           documentMarker,
@@ -646,6 +643,38 @@ export async function extractAndFilterPages(
       }
     }
 
+    // Phân loại loại PDF một lần sau khi OCR header hoàn tất. Loại hồ sơ
+    // được suy ra từ marker đầu tiên đáng tin cậy, rồi gán thống nhất cho
+    // toàn bộ trang để các bước xử lý tiếp theo không phải tự phân loại lại.
+    const studentStartPages = validPages
+      .filter(page => page.documentMarker === "STUDENT_START")
+      .map(page => page.pageNumber);
+    const adultStartPages = validPages
+      .filter(page => page.documentMarker === "PATIENT_START")
+      .map(page => page.pageNumber);
+
+    // Mỗi PDF chỉ chứa một loại biểu mẫu. Nếu OCR nhận diện lẫn cả hai loại,
+    // không tự chọn theo số lượng marker vì có thể làm sai toàn bộ dữ liệu.
+    const hasStudentMarker = studentStartPages.length > 0;
+    const hasAdultMarker = adultStartPages.length > 0;
+    const detectedDocumentType: DocumentType =
+      hasStudentMarker && hasAdultMarker
+        ? "UNKNOWN"
+        : hasStudentMarker
+          ? "STUDENT"
+          : hasAdultMarker
+            ? "ADULT_18"
+            : "UNKNOWN";
+
+    for (const page of validPages) page.detectedDocumentType = detectedDocumentType;
+
+    console.info("[KSK PDF Type Detection]", {
+      detectedDocumentType,
+      studentMarkers: studentStartPages,
+      adultMarkers: adultStartPages,
+      conflictingMarkers: hasStudentMarker && hasAdultMarker
+    });
+
     /*
      * TỐI ƯU FOOTER OCR:
      * - Các hồ sơ trước: điểm kết thúc chính là trang ngay trước PATIENT_START
@@ -662,16 +691,13 @@ export async function extractAndFilterPages(
       ? patientSegments[patientSegments.length - 1]
       : undefined;
 
-    // Theo yêu cầu nghiệp vụ: chỉ lấy phiếu khám sức khỏe đầu tiên đến
-    // phần kết luận. Khi đã gặp LAB_START, toàn bộ phần còn lại của hồ sơ
-    // là phụ lục/xét nghiệm đính kèm, không gửi Gemini (kể cả xét nghiệm
-    // nối tiếp không lặp tiêu đề, siêu âm hoặc trang lưu trữ đi kèm).
-    // PATIENT_START kế tiếp sẽ mở hồ sơ mới và kết thúc vùng loại bỏ này.
-    for (const segment of patientSegments) {
-      if (segment.labStart === undefined) continue;
-      for (let index = segment.labStart; index <= segment.end; index++) {
-        validPages[index].isLabPage = true;
-      }
+    // Không loại hàng loạt mọi trang từ LAB_START đến hết hồ sơ nữa.
+    // Kết luận khám có thể nằm sau phần xét nghiệm/phụ lục; loại theo marker
+    // LAB_START và tín hiệu tiêu đề xét nghiệm rõ ràng trên từng trang để tránh
+    // làm mất trang kết luận. Không yêu cầu phải có trang xét nghiệm.
+    for (const page of validPages) {
+      if (page.documentMarker === "LAB_START") page.isLabPage = true;
+      else if (classifyLabContent(page.headerText || "", "")) page.isLabPage = true;
     }
 
     // Bảo đảm mọi trang có marker LAB_START đều bị loại, kể cả trường hợp
@@ -705,11 +731,14 @@ export async function extractAndFilterPages(
       excludedAttachmentRanges
     });
 
-    const footerTargetPages: ValidPage[] = finalSegment
-      ? validPages
-          .slice(finalSegment.start, finalSegment.end + 1)
-          .reverse()
+    const isStudentPdf = detectedDocumentType === "STUDENT";
+    const finalSegmentPages = finalSegment
+      ? validPages.slice(finalSegment.start, finalSegment.end + 1)
       : [];
+    // Học sinh: quét tối đa 7 trang cuối của segment cuối; người lớn giữ nguyên.
+    const footerTargetPages: ValidPage[] = isStudentPdf
+      ? finalSegmentPages.slice(-7).reverse()
+      : finalSegmentPages.reverse();
 
     metrics.footerCandidatePages = footerTargetPages.length;
 
@@ -736,7 +765,8 @@ export async function extractAndFilterPages(
           throw new Error("Trình duyệt không thể khởi tạo canvas OCR vùng kết luận.");
         }
 
-        // Render trang ở scale 1.8; chỉ crop vùng trên 40% để OCR tiêu đề kết luận.
+        // Học sinh: kết luận thường nằm thấp hơn, OCR 60% phía dưới.
+        // Người lớn giữ nguyên vùng 40% phía trên để tránh thay đổi logic cũ.
         const viewport = page.getViewport({ scale: 1.8 });
 
         sourceCanvas.width = Math.ceil(viewport.width);
@@ -754,11 +784,12 @@ export async function extractAndFilterPages(
 
         metrics.renderMs += Date.now() - renderStartedAt;
 
-        // OCR vùng 0%-40% tính từ mép trên trang (nơi thường có tiêu đề kết luận), chiều rộng tối đa 1000px.
-        const footerSourceY = 0;
+        const footerSourceY = isStudentPdf
+          ? Math.floor(sourceCanvas.height * 0.40)
+          : 0;
         const footerSourceHeight = Math.max(
           1,
-          Math.floor(sourceCanvas.height * 0.40)
+          Math.floor(sourceCanvas.height * (isStudentPdf ? 0.60 : 0.40))
         );
 
         const footerScale = Math.min(1, 1000 / sourceCanvas.width);
@@ -816,7 +847,7 @@ export async function extractAndFilterPages(
           });
         } catch (ocrError) {
           console.warn(
-            `Không OCR được vùng kết luận đầu trang ${validPage.pageNumber}:`,
+            `Không OCR được vùng kết luận trang ${validPage.pageNumber}:`,
             ocrError
           );
         } finally {
@@ -839,7 +870,7 @@ export async function extractAndFilterPages(
 
     if (footerTargetPages.length > 0) {
       console.info(
-        `[KSK Final Patient Detection] Bắt đầu quét ngược ${footerTargetPages.length} trang cuối hồ sơ (OCR vùng trên 40%).`
+        `[KSK Final Patient Detection] Bắt đầu quét ngược ${footerTargetPages.length} trang cuối hồ sơ (${isStudentPdf ? "học sinh: vùng dưới 60%, tối đa 7 trang" : "người lớn: vùng trên 40%"}).`
       );
 
       // Quét tuần tự từ trang cuối trở về đầu hồ sơ cuối.
@@ -864,6 +895,7 @@ export async function extractAndFilterPages(
 
     console.info("[KSK Conclusion OCR Summary]", {
       finalPatientPages: footerTargetPages.length,
+      detectedPdfType: validPages.find(page => page.detectedDocumentType)?.detectedDocumentType || "UNKNOWN",
       footerPagesActuallyProcessed: footerProcessed,
       finalPatientEndFound,
       footerOcrCalls: metrics.footerOcrCalls
@@ -871,9 +903,9 @@ export async function extractAndFilterPages(
 
     /*
      * Kết quả phân đoạn:
-     * - Hồ sơ trung gian: kết thúc ngay trước PATIENT_START kế tiếp.
-     * - Hồ sơ cuối: page.tsx sử dụng patientEnd, được nhận diện bằng OCR vùng trên 40% trang.
-     * - Chỉ hồ sơ cuối mới cần OCR footer; không OCR footer toàn bộ PDF.
+     * - Hồ sơ trung gian: kết thúc ngay trước marker bắt đầu hồ sơ kế tiếp.
+     * - Hồ sơ cuối: page.tsx có thể dùng patientEnd nếu nhận diện được kết luận.
+     * - Chỉ hồ sơ cuối mới cần OCR bổ sung; không OCR footer toàn bộ PDF.
      */
 
   } finally {
