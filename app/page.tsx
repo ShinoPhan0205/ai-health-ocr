@@ -834,10 +834,11 @@ if (docType === "ADULT_18") {
         // Copy đúng A:D và Y:CY sang workbook mới. Cách này loại bỏ hẳn E:X
         // mà không phải splice cột, tránh làm xê dịch merge/range trong file mẫu.
         const sourceColumns = [
-  1, 2, 3, 4,
+  1, 2, 3, 4, 5,
   ...Array.from({ length: 79 }, (_, index) => 25 + index)
 ];
-        const columnCount = sourceColumns.length; // 83 cột sau khi bỏ E:X.
+
+        const columnCount = sourceColumns.length;
 
         worksheet.properties = { ...sourceWorksheet.properties };
         worksheet.views = sourceWorksheet.views ? JSON.parse(JSON.stringify(sourceWorksheet.views)) : [];
@@ -846,13 +847,28 @@ if (docType === "ADULT_18") {
         worksheet.headerFooter = sourceWorksheet.headerFooter ? { ...sourceWorksheet.headerFooter } : undefined;
         worksheet.state = sourceWorksheet.state;
 
+        // Giữ các thiết lập cột từ mẫu, sau đó tinh chỉnh độ rộng theo loại dữ liệu.
+        // Các trường lâm sàng dài được mở rộng; trường Có/Không và phân loại gọn hơn.
+        const compactFieldPattern = /(PL$|_MA_BENH$|_NOI_THUONG$|_NOI_THAM$|^MACH$|^HUYET_AP$|^CHI_SO_BMI$)/;
+        const mediumFieldPattern = /(CHIEU_CAO|CAN_NANG|HAM_TREN|HAM_DUOI|GIOI_TINH|NGAY_SINH)/;
+        const wideFieldPattern = /(KET_LUAN|BENH_TAT|BENH_KHAC|TIEU_HOA|HO_HAP|CO_XUONG_KHOP|THAN_KINH|TAM_THAN|DA_LIEU|SAN_PHU_KHOA)/;
+
         sourceColumns.forEach((sourceCol, index) => {
           const sourceColumn = sourceWorksheet.getColumn(sourceCol);
           const outputColumn = worksheet.getColumn(index + 1);
-          if (sourceColumn.width) outputColumn.width = sourceColumn.width;
           if (sourceColumn.hidden) outputColumn.hidden = sourceColumn.hidden;
           if (sourceColumn.outlineLevel) outputColumn.outlineLevel = sourceColumn.outlineLevel;
           if (sourceColumn.style) outputColumn.style = { ...sourceColumn.style };
+
+          const fieldKey = String(sourceWorksheet.getRow(2).getCell(sourceCol).value ?? "").trim();
+          let width = sourceColumn.width || 12;
+          if (index === 0) width = 6; // STT
+          else if (sourceCol === 5) width = 24; // Họ tên
+          else if (compactFieldPattern.test(fieldKey)) width = 10;
+          else if (mediumFieldPattern.test(fieldKey)) width = 14;
+          else if (wideFieldPattern.test(fieldKey)) width = 25;
+          else if (fieldKey) width = Math.max(13, Math.min(width, 20));
+          outputColumn.width = width;
         });
 
         // Sao chép nguyên giá trị + style 3 hàng đầu; các hàng dữ liệu lấy style
@@ -869,15 +885,24 @@ if (docType === "ADULT_18") {
             const sourceCell = sourceRow.getCell(sourceCol);
             const outputCell = outputRow.getCell(index + 1);
             outputCell.style = JSON.parse(JSON.stringify(sourceCell.style || {}));
+            // Dữ liệu cần tự xuống dòng và căn giữa theo chiều dọc để không bị cắt.
+            if (rowNumber >= templateDataStartRow) {
+              outputCell.alignment = {
+                ...(outputCell.alignment || {}),
+                vertical: "middle",
+                wrapText: true,
+                horizontal: index === 0 ? "center" : (sourceCell.alignment?.horizontal || "center")
+              };
+            }
             outputCell.value = rowNumber <= 3 ? sourceCell.value : null;
           });
         }
 
         // Mẫu có một ô tiêu đề được gộp theo chiều dọc ở CV1:CV2.
         // Sau khi bỏ E:X, cột CV chuyển thành CB; giữ nguyên merge tương ứng.
-        worksheet.mergeCells("CB1:CB2");
+        worksheet.mergeCells("CC1:CC2");
 if (worksheet.pageSetup) {
-  worksheet.pageSetup.printArea = `A1:CE${requiredLastRow}`;
+  worksheet.pageSetup.printArea = `A1:CF${requiredLastRow}`;
 }
 
         const fieldKeyRow = worksheet.getRow(2);
@@ -902,9 +927,42 @@ if (worksheet.pageSetup) {
             const finalValue = field && typeof field === "object" && "final" in field
               ? field.final
               : (typeof field === "string" || typeof field === "number" ? field : "");
-            outputRow.getCell(col).value = finalValue ?? "";
+            const outputCell = outputRow.getCell(col);
+            outputCell.value = finalValue ?? "";
+            outputCell.alignment = {
+              ...(outputCell.alignment || {}),
+              vertical: "middle",
+              wrapText: true,
+              horizontal: col === 1 ? "center" : (outputCell.alignment?.horizontal || "center")
+            };
           }
+
+          // Tính chiều cao dựa trên số dòng có thể hiển thị trong từng ô.
+          let estimatedLines = 1;
+          for (let col = 1; col <= columnCount; col++) {
+            const cell = outputRow.getCell(col);
+            const value = cell.value;
+            const textValue = value == null ? "" : (typeof value === "object" && "text" in value ? String((value as any).text) : String(value));
+            if (!textValue) continue;
+            const width = worksheet.getColumn(col).width || 12;
+            const charsPerLine = Math.max(5, Math.floor(width * 1.15));
+            const explicitLines = textValue.split(/\r?\n/).reduce((sum, part) => sum + Math.max(1, Math.ceil(part.length / charsPerLine)), 0);
+            estimatedLines = Math.max(estimatedLines, explicitLines);
+          }
+          outputRow.height = Math.min(90, Math.max(30, estimatedLines * 15 + 6));
         });
+
+        // In ngang, co vừa chiều rộng trang và cho phép nhiều trang theo chiều dọc.
+        worksheet.pageSetup = {
+          ...(worksheet.pageSetup || {}),
+          orientation: "landscape",
+          fitToPage: true,
+          fitToWidth: 1,
+          fitToHeight: 0,
+          paperSize: worksheet.pageSetup?.paperSize || 8
+        };
+        worksheet.pageSetup.printArea = `A1:${worksheet.getColumn(columnCount).letter}${requiredLastRow}`;
+        worksheet.pageSetup.printTitlesRow = "1:3";
 
         const output = await outputWorkbook.xlsx.writeBuffer();
         const blob = new Blob([new Uint8Array(output as any)], {
@@ -913,12 +971,36 @@ if (worksheet.pageSetup) {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
-        link.download = "KSK_Theo_Mau.xlsx";
+        // Tên cơ sở được AI trích xuất từ trường in sẵn NOI_LAM_VIEC_HOC_TAP.
+        // Dùng final trước, sau đó mới fallback sang kết quả M1/M2.
+        const getFieldText = (key: string) => {
+          const value = reconciledData
+            .map(patient => patient?.[key])
+            .map(field => field && typeof field === "object" ? (field.final || field.m1 || field.m2) : field)
+            .find(value => typeof value === "string" && value.trim());
+          return String(value || "").trim();
+        };
+        const normalizeFilePart = (value: string) => value
+          .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+          .replace(/đ/gi, "d")
+          .replace(/[<>:"/\\|?*\x00-\x1F]/g, " ")
+          .replace(/[^a-zA-Z0-9._ -]/g, " ")
+          .replace(/[\s._-]+/g, "_")
+          .replace(/^_+|_+$/g, "")
+          .slice(0, 70);
+        const workplace = normalizeFilePart(getFieldText("NOI_LAM_VIEC_HOC_TAP"));
+        const dateParts = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit"
+        }).formatToParts(new Date());
+        const datePart = (type: string) => dateParts.find(part => part.type === type)?.value || "00";
+        const exportDate = `${datePart("year")}-${datePart("month")}-${datePart("day")}`;
+        const fileBaseName = workplace || "Ho_so_kham_suc_khoe";
+        link.download = `${fileBaseName}_${exportDate}.xlsx`;
         document.body.appendChild(link);
         link.click();
         link.remove();
         URL.revokeObjectURL(url);
-        setStatus(`✅ Đã xuất ${reconciledData.length} hồ sơ theo đúng mẫu Excel; đã loại các cột Họ tên đến Loại hình khám chữa bệnh.`);
+        setStatus(`✅ Đã xuất ${reconciledData.length} hồ sơ. Excel đã căn chỉnh độ rộng cột, tự xuống dòng và đặt tên theo nơi học tập/làm việc (nếu nhận diện được).`);
         return;
       }
 
