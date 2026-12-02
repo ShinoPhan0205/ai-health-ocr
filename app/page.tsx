@@ -642,12 +642,25 @@ export default function OCRPage() {
         let allKeys = Array.from(new Set([...Object.keys(p1), ...Object.keys(p2)]));
         allKeys = allKeys.filter(key => !["_id", "page_start", "page_end", "segment_index", "SO_TRANG_PDF", "_sourceModel", "_segmentIndex"].includes(key));
         if (docType === "ADULT_18") {
-          // Luôn tạo đủ các trường lâm sàng của mẫu, kể cả khi cả hai model không trả về giá trị;
-          // các ô thiếu dữ liệu sẽ để trống chứ không tự bịa nội dung.
-          allKeys = Array.from(new Set([...ADULT_CLINICAL_FIELD_ORDER, ...allKeys]));
-          const fieldOrder = new Map(ADULT_CLINICAL_FIELD_ORDER.map((key, index) => [key, index]));
-          allKeys.sort((a, b) => (fieldOrder.get(a) ?? 10000) - (fieldOrder.get(b) ?? 10000));
-        }
+  // Số khám bệnh là trường riêng, luôn xuất hiện đầu tiên trong form kiểm tra.
+  // Các trường lâm sàng vẫn giữ đúng thứ tự của mẫu Excel.
+  allKeys = Array.from(new Set([
+    "SO_KHAM_BENH",
+    ...ADULT_CLINICAL_FIELD_ORDER,
+    ...allKeys
+  ]));
+
+  const fieldOrder = new Map(
+    ADULT_CLINICAL_FIELD_ORDER.map((key, index) => [key, index + 1])
+  );
+
+  allKeys.sort((a, b) => {
+    if (a === "SO_KHAM_BENH") return -1;
+    if (b === "SO_KHAM_BENH") return 1;
+
+    return (fieldOrder.get(a) ?? 10000) - (fieldOrder.get(b) ?? 10000);
+  });
+}
         if (!allKeys.includes("KET_QUA_KHAM_SAN_PHU_KHOA")) allKeys.push("KET_QUA_KHAM_SAN_PHU_KHOA");
         if (!allKeys.includes("KHAM_SAN_PHU_KHOA_PL")) allKeys.push("KHAM_SAN_PHU_KHOA_PL");
         allKeys = allKeys.filter(k => k !== "KET_QUA_KHAM_SAN_PHU_KHOA" && k !== "KHAM_SAN_PHU_KHOA_PL");
@@ -664,7 +677,30 @@ export default function OCRPage() {
         allKeys.forEach(key => {
           let val1 = String(p1[key] ?? "").trim();
           let val2 = String(p2[key] ?? "").trim();
-          if (key.toUpperCase().includes("BMI")) { val1 = val1.replace(/,/g, "."); val2 = val2.replace(/,/g, "."); }
+          // Chỉ chuẩn hóa dấu phẩy thập phân ở các trường đo lường dạng số.
+// Không thay dấu phẩy trong văn bản, huyết áp hoặc các trường khác.
+const decimalFields = new Set([
+  "CHIEU_CAO",
+  "CAN_NANG",
+  "CHI_SO_BMI"
+]);
+
+const normalizeDecimal = (value: string) => {
+  const trimmed = value.trim();
+
+  // Chỉ đổi dấu phẩy thành dấu chấm khi giá trị là một số thập phân đơn.
+  // Ví dụ: 1,65 -> 1.65; không đụng vào nội dung chữ hoặc chuỗi nhiều giá trị.
+  if (/^-?\d+,\d+$/.test(trimmed)) {
+    return trimmed.replace(",", ".");
+  }
+
+  return trimmed;
+};
+
+if (decimalFields.has(key.toUpperCase())) {
+  val1 = normalizeDecimal(val1);
+  val2 = normalizeDecimal(val2);
+}
           if (key.toUpperCase().includes("BENH_TAT")) {
             const emptyKeywords = ["không", "không có", "null", "none", ""];
             if (emptyKeywords.includes(val1.toLowerCase())) val1 = "";
@@ -773,7 +809,7 @@ export default function OCRPage() {
     reconciledData.forEach(p => {
       Object.keys(p || {}).forEach(k => {
         if (k !== "_id" && k !== "patientImages" && k !== "_groupingWarning" &&
-            (docType !== "ADULT_18" || ADULT_CLINICAL_FIELD_SET.has(k)) &&
+            (docType !== "ADULT_18" || ADULT_CLINICAL_FIELD_SET.has(k) || k === "SO_KHAM_BENH") &&
             p[k]?.status === "DISAGREED") {
           count++;
         }
@@ -809,12 +845,14 @@ export default function OCRPage() {
 
         // Copy đúng A:D và Y:CY sang workbook mới. Cách này loại bỏ hẳn E:X
         // mà không phải splice cột, tránh làm xê dịch merge/range trong file mẫu.
-        const sourceColumns = [
-  1, 2, 3, 4, 5,
+        const outputSourceColumns: Array<number | null> = [
+  1,
+  null,
+  2, 3, 4, 5,
   ...Array.from({ length: 79 }, (_, index) => 25 + index)
 ];
 
-        const columnCount = sourceColumns.length;
+const columnCount = outputSourceColumns.length;
 
         worksheet.properties = { ...sourceWorksheet.properties };
         worksheet.views = sourceWorksheet.views ? JSON.parse(JSON.stringify(sourceWorksheet.views)) : [];
@@ -829,23 +867,31 @@ export default function OCRPage() {
         const mediumFieldPattern = /(CHIEU_CAO|CAN_NANG|HAM_TREN|HAM_DUOI|GIOI_TINH|NGAY_SINH)/;
         const wideFieldPattern = /(KET_LUAN|BENH_TAT|BENH_KHAC|TIEU_HOA|HO_HAP|CO_XUONG_KHOP|THAN_KINH|TAM_THAN|DA_LIEU|SAN_PHU_KHOA)/;
 
-        sourceColumns.forEach((sourceCol, index) => {
-          const sourceColumn = sourceWorksheet.getColumn(sourceCol);
-          const outputColumn = worksheet.getColumn(index + 1);
-          if (sourceColumn.hidden) outputColumn.hidden = sourceColumn.hidden;
-          if (sourceColumn.outlineLevel) outputColumn.outlineLevel = sourceColumn.outlineLevel;
-          if (sourceColumn.style) outputColumn.style = { ...sourceColumn.style };
+        outputSourceColumns.forEach((sourceCol, index) => {
+  const outputColumn = worksheet.getColumn(index + 1);
+  const styleSourceCol = sourceCol ?? 2;
+  const sourceColumn = sourceWorksheet.getColumn(styleSourceCol);
 
-          const fieldKey = String(sourceWorksheet.getRow(2).getCell(sourceCol).value ?? "").trim();
-          let width = sourceColumn.width || 12;
-          if (index === 0) width = 6; // STT
-          else if (sourceCol === 5) width = 24; // Họ tên
-          else if (compactFieldPattern.test(fieldKey)) width = 10;
-          else if (mediumFieldPattern.test(fieldKey)) width = 14;
-          else if (wideFieldPattern.test(fieldKey)) width = 25;
-          else if (fieldKey) width = Math.max(13, Math.min(width, 20));
-          outputColumn.width = width;
-        });
+  if (sourceColumn.hidden) outputColumn.hidden = sourceColumn.hidden;
+  if (sourceColumn.outlineLevel) outputColumn.outlineLevel = sourceColumn.outlineLevel;
+  if (sourceColumn.style) outputColumn.style = { ...sourceColumn.style };
+
+  const fieldKey = sourceCol === null
+    ? "SO_KHAM_BENH"
+    : String(sourceWorksheet.getRow(2).getCell(sourceCol).value ?? "").trim();
+
+  let width = sourceColumn.width || 12;
+
+  if (index === 0) width = 6;
+  else if (sourceCol === null) width = 20;
+  else if (sourceCol === 5) width = 24;
+  else if (compactFieldPattern.test(fieldKey)) width = 10;
+  else if (mediumFieldPattern.test(fieldKey)) width = 14;
+  else if (wideFieldPattern.test(fieldKey)) width = 25;
+  else if (fieldKey) width = Math.max(13, Math.min(width, 20));
+
+  outputColumn.width = width;
+});
 
         // Sao chép nguyên giá trị + style 3 hàng đầu; các hàng dữ liệu lấy style
         // của đúng hàng tương ứng trong mẫu (nếu vượt số dòng mẫu thì dùng hàng 4).
@@ -857,26 +903,38 @@ export default function OCRPage() {
           outputRow.hidden = sourceRow.hidden;
           outputRow.outlineLevel = sourceRow.outlineLevel;
 
-          sourceColumns.forEach((sourceCol, index) => {
-            const sourceCell = sourceRow.getCell(sourceCol);
-            const outputCell = outputRow.getCell(index + 1);
-            outputCell.style = JSON.parse(JSON.stringify(sourceCell.style || {}));
-            // Dữ liệu cần tự xuống dòng và căn giữa theo chiều dọc để không bị cắt.
-            if (rowNumber >= templateDataStartRow) {
-              outputCell.alignment = {
-                ...(outputCell.alignment || {}),
-                vertical: "middle",
-                wrapText: true,
-                horizontal: index === 0 ? "center" : (sourceCell.alignment?.horizontal || "center")
-              };
-            }
-            outputCell.value = rowNumber <= 3 ? sourceCell.value : null;
-          });
+          outputSourceColumns.forEach((sourceCol, index) => {
+  const outputCell = outputRow.getCell(index + 1);
+
+  // Cột mới B lấy style của cột B trong mẫu để giữ định dạng tương đồng.
+  const styleSourceCol = sourceCol ?? 2;
+  const sourceCell = sourceRow.getCell(styleSourceCol);
+
+  outputCell.style = JSON.parse(JSON.stringify(sourceCell.style || {}));
+
+  if (rowNumber >= templateDataStartRow) {
+    outputCell.alignment = {
+      ...(outputCell.alignment || {}),
+      vertical: "middle",
+      wrapText: true,
+      horizontal: index === 0 ? "center" : (sourceCell.alignment?.horizontal || "center")
+    };
+  }
+
+  if (sourceCol === null) {
+    if (rowNumber === 1) outputCell.value = "SỐ KHÁM BỆNH";
+    else if (rowNumber === 2) outputCell.value = "SO_KHAM_BENH";
+    else if (rowNumber === 3) outputCell.value = "Số khám bệnh";
+    else outputCell.value = null;
+  } else {
+    outputCell.value = rowNumber <= 3 ? sourceCell.value : null;
+  }
+});
         }
 
         // Mẫu có một ô tiêu đề được gộp theo chiều dọc ở CV1:CV2.
         // Sau khi bỏ E:X, cột CV chuyển thành CB; giữ nguyên merge tương ứng.
-        worksheet.mergeCells("CC1:CC2");
+        worksheet.mergeCells("CD1:CD2");
 if (worksheet.pageSetup) {
   worksheet.pageSetup.printArea = `A1:CF${requiredLastRow}`;
 }
@@ -1073,7 +1131,7 @@ if (worksheet.pageSetup) {
                 k !== "_id" &&
                 k !== "patientImages" &&
                 k !== "_groupingWarning" &&
-                (docType !== "ADULT_18" || ADULT_CLINICAL_FIELD_SET.has(k)) &&
+                (docType !== "ADULT_18" || ADULT_CLINICAL_FIELD_SET.has(k) || k === "SO_KHAM_BENH") &&
                 p[k]?.status === "DISAGREED"
               );
               const hasConflict = unresolvedClinicalFields.length > 0;
@@ -1217,7 +1275,14 @@ if (worksheet.pageSetup) {
              >
                {Object.keys(currentPatientData || {}).map(key => {
                  if (key === "_id" || key === "patientImages" || key === "_groupingWarning") return null;
-                 if (docType === "ADULT_18" && (ADMINISTRATIVE_FIELDS.has(key) || !ADULT_CLINICAL_FIELD_SET.has(key))) return null;
+
+if (
+  docType === "ADULT_18" &&
+  (
+    ADMINISTRATIVE_FIELDS.has(key) ||
+    (!ADULT_CLINICAL_FIELD_SET.has(key) && key !== "SO_KHAM_BENH")
+  )
+) return null;
                  const field = currentPatientData[key];
                  const isAgreed = field?.status === "AGREED";
 
@@ -1229,7 +1294,7 @@ if (worksheet.pageSetup) {
                      border: isAgreed ? "none" : "1px solid #fca5a5"
                    }}>
                      <label style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", fontWeight: "bold", color: "#4b5563", marginBottom: "8px" }}>
-                       {key}
+                       {key === "SO_KHAM_BENH" ? "SỐ KHÁM BỆNH" : key}
                        {!isAgreed && <span style={{ color: "#ef4444", fontSize: "11px", fontWeight: "bold" }}>Bất đồng</span>}
                      </label>
                      

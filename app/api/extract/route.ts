@@ -88,6 +88,10 @@ Nếu thông tin không có/không đọc được, dùng chuỗi rỗng. Chỉ 
             page_start: { type: "INTEGER", description: "Trang bắt đầu của học sinh này (tính từ 0)" },
             page_end: { type: "INTEGER", description: "Trang kết thúc của học sinh này (tính từ 0)" },
             fullName: { type: "STRING", description: "Họ và tên" },
+            SO_KHAM_BENH: {
+    type: "STRING",
+    description: "Số khám bệnh/số hồ sơ khám sức khỏe được in hoặc ghi trên biểu mẫu của học sinh. Giữ nguyên số và các ký tự đọc được; không tự tạo số."
+  },
             dateOfBirth: { type: "STRING", description: "Ngày tháng năm sinh" },
             age: { type: "INTEGER", description: "Tuổi" },
             idNumber: { type: "STRING", description: "Số định danh / CCCD" },
@@ -159,7 +163,9 @@ YÊU CẦU TRÍCH XUẤT VÀ ĐỌC KHÁM LÂM SÀNG:
 - Không mặc định mọi nét gạch chéo đều mang ý nghĩa bình thường. Chỉ áp dụng khi có đủ bằng chứng về hình dạng nét bút, phạm vi đánh dấu và dấu hiệu xác nhận BT.
 
 - Nếu không xác định chắc chắn nét gạch áp dụng cho dòng nào, không tự suy diễn. Để trống thông tin chưa xác định để người dùng kiểm tra.
-Chỉ trả về JSON theo schema, không kèm giải thích.`
+Chỉ trả về JSON theo schema, không kèm giải thích.
+17. ĐỌC SỐ KHÁM BỆNH (SO_KHAM_BENH): tìm số khám bệnh/số hồ sơ khám sức khỏe trên biểu mẫu của đúng bệnh nhân. Giữ nguyên chính xác các chữ số, bao gồm số 0 ở đầu nếu có. Không nhầm với mã cơ sở khám chữa bệnh, CCCD, số điện thoại hoặc số trang PDF. Nếu không có hoặc không đọc rõ thì trả về chuỗi rỗng.`
+
         : `Bạn là chuyên gia đọc hồ sơ khám sức khỏe người lớn từ ảnh scan.
 NHIỆM VỤ: đọc các ảnh trong lô và nhóm các trang thuộc cùng một bệnh nhân, sau đó trích xuất thông tin.
 QUY TẮC: page_start/page_end là chỉ số ảnh trong lô từ 0; không dùng số trang in trên biểu mẫu; không gộp chỉ vì trùng họ tên; không bịa dữ liệu; trả về JSON đúng schema.`;
@@ -174,6 +180,10 @@ QUY TẮC: page_start/page_end là chỉ số ảnh trong lô từ 0; không dù
             segment_index: { type: "INTEGER", description: "Mã segment KEY 3 cung cấp; phải giữ nguyên" },
             page_start: { type: "INTEGER", description: "Trang bắt đầu (tính từ 0)" },
             page_end: { type: "INTEGER", description: "Trang kết thúc (tính từ 0)" },
+              SO_KHAM_BENH: {
+    type: "STRING",
+    description: "Số khám bệnh/số hồ sơ khám sức khỏe được in hoặc ghi trên biểu mẫu của học sinh. Giữ nguyên số và các ký tự đọc được; không tự tạo số."
+  },
             MA_CSKCB: { type: "STRING", description: "Mã cơ sở khám bệnh, chữa bệnh gồm 05 ký tự nếu có trên hồ sơ" },
             MA_GTIN_CSKCB: { type: "STRING", description: "Mã cơ sở khám bệnh, chữa bệnh theo chuẩn GLN gồm 13 ký tự nếu có trên hồ sơ" },
             NGAY_VAO: { type: "STRING", description: "Ngày khám sức khỏe, định dạng DD/MM/YYYY nếu đọc được" },
