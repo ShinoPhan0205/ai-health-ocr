@@ -242,7 +242,7 @@ export default function OCRPage() {
           }
         });
 
-        setStatus("🧠 KEY 3 (Gemini 3.8 Flash) đang đọc toàn bộ PDF và phân loại từng trang...");
+        setStatus("🧠 đang đọc toàn bộ PDF và phân loại từng trang...");
         const classifyStartedAt = Date.now();
         const classifyResponse = await fetch("/api/classify", {
           method: "POST",
@@ -328,7 +328,7 @@ export default function OCRPage() {
         const excludedCount = completedClassification.patients.reduce(
           (sum: number, patient: any) => sum + (patient.excluded_pages?.length || 0), 0
         );
-        setStatus(`✅ KEY 3 phân loại xong ${completedClassification.total_pages} trang: ${completedClassification.patients.length} hồ sơ, giữ ${flatPages.length} trang MAIN_EXAM, loại ${excludedCount} trang LAB/ATTACHMENT. Đã render ảnh gốc để M1/M2 đọc.`);
+        setStatus(`✅ Đã phân loại xong ${completedClassification.total_pages} trang: ${completedClassification.patients.length} hồ sơ, giữ ${flatPages.length} trang MAIN_EXAM, loại ${excludedCount} trang LAB/ATTACHMENT. Đã render ảnh gốc để M1/M2 đọc.`);
       } else {
         setStatus(`✅ Đã xử lý xong ${flatPages.length} trang hồ sơ học sinh (${(uploadTotalMs / 1000).toFixed(1)} giây).`);
       }
