@@ -3,7 +3,8 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import * as XLSX from "xlsx";
 import { Upload, FileDown, CheckCircle, AlertTriangle, ArrowRight, ArrowLeft, Trash2, X } from "lucide-react";
-import { extractAndFilterPages, ValidPage } from "../lib/pdfProcessor";
+import { extractAndFilterPages, ValidPage, compressPdfForClassification, renderSelectedPdfPages } from "../lib/pdfProcessor";
+import { upload } from "@vercel/blob/client";
 import { set, get, del } from 'idb-keyval';
 
 interface FieldData {
@@ -55,6 +56,7 @@ const ADULT_CLINICAL_FIELD_SET = new Set(ADULT_CLINICAL_FIELD_ORDER);
 
 export default function OCRPage() {
   const [allPdfPages, setAllPdfPages] = useState<ValidPage[]>([]);
+  const [adultClassification, setAdultClassification] = useState<any>(null);
   const [reconciledData, setReconciledData] = useState<PatientData[]>([]);
   const [docType, setDocType] = useState("ADULT_18");
   const [loading, setLoading] = useState(false);
@@ -153,6 +155,9 @@ export default function OCRPage() {
           setAllPdfPages(savedPages);
         }
 
+        const savedClassification = await get("saved_adult_classification");
+        if (savedClassification) setAdultClassification(savedClassification);
+
         const savedData = await get('saved_reconciled_data');
         if (savedData && savedData.length > 0) {
           setReconciledData(savedData);
@@ -178,49 +183,163 @@ export default function OCRPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+      setStatus("❌ Vui lòng chọn đúng file PDF.");
+      e.target.value = "";
+      return;
+    }
+
     const uploadStartedAt = Date.now();
+    let completedClassification: any = null;
     setLoading(true);
-    setStatus(`Đang bóc tách và nén ảnh từ file ${file.name}...`);
+    setStatus(`Đang chuẩn bị PDF ${file.name}...`);
     setAllPdfPages([]);
+    setAdultClassification(null);
     setReconciledData([]);
     setPatientIndex(0);
     setGlobalImageIndex(0);
 
     try {
-      // Xóa sạch bộ nhớ cũ khi tải file mới lên
-      await del('saved_pdf_pages');
-      await del('saved_reconciled_data');
+      await Promise.all([
+        del("saved_pdf_pages"),
+        del("saved_reconciled_data"),
+        del("saved_adult_classification")
+      ]);
 
-      const extractStartedAt = Date.now();
-      const result: ValidPage[][] = await extractAndFilterPages(file, (processed, total) => {
-        setStatus(`Đang bóc tách và nén ảnh: ${processed}/${total} trang PDF...`);
-      });
-      const extractMs = Date.now() - extractStartedAt;
-      const flatPages: ValidPage[] = result.flat();
+      let flatPages: ValidPage[] = [];
+      let extractMs = 0;
+      let compressionMs = 0;
+      let classificationMs = 0;
+
+      if (docType === "ADULT_18") {
+        // ADULT: nén một bản riêng cho KEY 3. PDF gốc vẫn được giữ trong trình duyệt
+        // và chỉ render các trang MAIN_EXAM để gửi M1/M2.
+        const compressionStartedAt = Date.now();
+        setStatus("🗜️ Đang nén PDF riêng cho KEY 3 để phân loại trang...");
+        const compressed = await compressPdfForClassification(file, (processed, total) => {
+          setStatus(`🗜️ Đang nén PDF cho KEY 3: ${processed}/${total} trang...`);
+        });
+        compressionMs = Date.now() - compressionStartedAt;
+
+        const GEMINI_PDF_MAX_BYTES = 50 * 1024 * 1024;
+        if (compressed.totalPages > 1000) {
+          throw new Error(`PDF có ${compressed.totalPages} trang, vượt giới hạn 1.000 trang của luồng KEY 3 hiện tại.`);
+        }
+        if (compressed.compressedSizeBytes > GEMINI_PDF_MAX_BYTES) {
+          throw new Error(`Sau khi nén, PDF vẫn còn ${(compressed.compressedSizeBytes / 1024 / 1024).toFixed(1)} MB. Giới hạn xử lý PDF của Gemini hiện là 50 MB; bản này chưa tự chia nhỏ vì không được phép cắt ngang hồ sơ.`);
+        }
+
+        setStatus(`☁️ Đang tải bản PDF đã nén lên Vercel Blob (${(compressed.compressedSizeBytes / 1024 / 1024).toFixed(1)} MB)...`);
+        const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/\.pdf$/i, "");
+        const blobPath = `ksk-temp/${crypto.randomUUID()}-${safeFileName || "document"}.pdf`;
+        const blob = await upload(blobPath, compressed.file, {
+          access: "private",
+          contentType: "application/pdf",
+          handleUploadUrl: "/api/blob/upload",
+          multipart: true,
+          onUploadProgress: ({ percentage }) => {
+            setStatus(`☁️ Đang tải PDF riêng tư lên Vercel Blob: ${Math.round(percentage)}%...`);
+          }
+        });
+
+        setStatus("🧠 KEY 3 (Gemini 3.8 Flash) đang đọc toàn bộ PDF và phân loại từng trang...");
+        const classifyStartedAt = Date.now();
+        const classifyResponse = await fetch("/api/classify", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ pathname: blob.pathname, totalPages: compressed.totalPages })
+        });
+        const classificationData = await classifyResponse.json();
+        classificationMs = Date.now() - classifyStartedAt;
+        if (!classifyResponse.ok) {
+          const details = classificationData?.unknownPages?.length
+            ? ` Trang chưa xác định: ${classificationData.unknownPages.join(", ")}.`
+            : "";
+          throw new Error((classificationData.error || "KEY 3 không phân loại được PDF.") + details);
+        }
+
+        const classification = classificationData.classification;
+        completedClassification = classification;
+        if (!classification || classification.status !== "OK" || !Array.isArray(classification.patients)) {
+          throw new Error("Kết quả phân loại KEY 3 không hợp lệ.");
+        }
+
+        const mainExamPageNumbers = classification.patients
+          .flatMap((patient: any) => patient.main_exam_pages || [])
+          .sort((a: number, b: number) => a - b);
+        if (mainExamPageNumbers.length === 0) {
+          throw new Error("KEY 3 không tìm thấy trang khám sức khỏe chính nào.");
+        }
+
+        setAdultClassification(classification);
+        await set("saved_adult_classification", classification);
+
+        setStatus(`🖼️ KEY 3 đã phân loại ${compressed.totalPages} trang. Đang render ${mainExamPageNumbers.length} trang MAIN_EXAM từ PDF gốc để giữ chữ viết tay...`);
+        const renderStartedAt = Date.now();
+        flatPages = await renderSelectedPdfPages(file, mainExamPageNumbers, (processed, total) => {
+          setStatus(`🖼️ Đang render ảnh gốc MAIN_EXAM: ${processed}/${total} trang...`);
+        });
+        extractMs = Date.now() - renderStartedAt;
+
+        console.info("[KSK KEY3 Classification]", {
+          model: "gemini-3.8-flash",
+          totalPdfPages: compressed.totalPages,
+          patientCount: classification.patients.length,
+          mainExamPages: mainExamPageNumbers.length,
+          preamblePages: classification.preamble_pages?.length || 0,
+          excludedPages: classification.patients.reduce(
+            (sum: number, patient: any) => sum + (patient.excluded_pages?.length || 0), 0
+          ),
+          compressedSizeBytes: compressed.compressedSizeBytes
+        });
+      } else {
+        // STUDENT: giữ nguyên pipeline OCR/segmentation hiện tại; KEY 3 sẽ được mở rộng sau.
+        const extractStartedAt = Date.now();
+        const result: ValidPage[][] = await extractAndFilterPages(file, (processed, total) => {
+          setStatus(`Đang xử lý hồ sơ học sinh bằng OCR: ${processed}/${total} trang PDF...`);
+        });
+        extractMs = Date.now() - extractStartedAt;
+        flatPages = result.flat();
+      }
+
+      if (flatPages.length === 0) throw new Error("Không có trang hợp lệ để hiển thị hoặc gửi AI.");
 
       setAllPdfPages(flatPages);
-
-      // Phân biệt thời gian bóc tách với thời gian lưu cache để dễ nhận ra nút thắt.
-      setStatus(`Đã bóc tách ${flatPages.length} trang có dữ liệu. Đang lưu phiên làm việc...`);
+      setStatus(`Đã chuẩn bị ${flatPages.length} trang ${docType === "ADULT_18" ? "MAIN_EXAM từ PDF gốc" : "hồ sơ học sinh"}. Đang lưu phiên làm việc...`);
       const cacheStartedAt = Date.now();
-      await set('saved_pdf_pages', flatPages);
+      await set("saved_pdf_pages", flatPages);
       const cacheSaveMs = Date.now() - cacheStartedAt;
       const uploadTotalMs = Date.now() - uploadStartedAt;
       uploadPreparationMsRef.current = uploadTotalMs;
       console.groupCollapsed("[KSK Performance] Upload and PDF preparation");
       console.table([
-        { stage: "PDF extraction/render/OCR/image encoding", durationMs: extractMs },
+        { stage: "PDF compression for KEY 3", durationMs: compressionMs },
+        { stage: "KEY 3 classification", durationMs: classificationMs },
+        { stage: "Render selected original pages / student OCR", durationMs: extractMs },
         { stage: "IndexedDB cache save", durationMs: cacheSaveMs },
         { stage: "Total upload preparation", durationMs: uploadTotalMs },
-        { stage: "Pages retained", durationMs: flatPages.length }
+        { stage: "Pages retained for review and M1/M2", durationMs: flatPages.length }
       ]);
       console.groupEnd();
 
-      setStatus(`✅ Đã xử lý xong. Lọc được ${flatPages.length} trang có dữ liệu (${(uploadTotalMs / 1000).toFixed(1)} giây).`);
+      if (docType === "ADULT_18" && completedClassification) {
+        const excludedCount = completedClassification.patients.reduce(
+          (sum: number, patient: any) => sum + (patient.excluded_pages?.length || 0), 0
+        );
+        setStatus(`✅ KEY 3 phân loại xong ${completedClassification.total_pages} trang: ${completedClassification.patients.length} hồ sơ, giữ ${flatPages.length} trang MAIN_EXAM, loại ${excludedCount} trang LAB/ATTACHMENT. Đã render ảnh gốc để M1/M2 đọc.`);
+      } else {
+        setStatus(`✅ Đã xử lý xong ${flatPages.length} trang hồ sơ học sinh (${(uploadTotalMs / 1000).toFixed(1)} giây).`);
+      }
     } catch (error: any) {
-      setStatus(`❌ Lỗi đọc PDF: ${error.message}`);
+      console.error("[KSK PDF Upload/Classification Error]", error);
+      setStatus(`❌ Lỗi đọc/phân loại PDF: ${error?.message || "Lỗi không xác định"}`);
+      setAdultClassification(null);
+      await del("saved_adult_classification").catch(() => undefined);
     } finally {
       setLoading(false);
+      e.target.value = "";
     }
   }
 
@@ -270,9 +389,8 @@ export default function OCRPage() {
     setGlobalImageIndex(0);
 
     try {
-      // Giới hạn Gemini hiện tại: tối đa 15 trang khám cho mỗi hồ sơ.
-      // Không tăng giới hạn để che lỗi phân đoạn; trang xét nghiệm đã được
-      // loại ở pdfProcessor trước khi đếm số trang gửi AI.
+      // Giới hạn hiện tại: tối đa 15 trang MAIN_EXAM cho mỗi hồ sơ.
+      // Ranh giới và loại trang đã do KEY 3 xác định trước; không chạy lại OCR segmentation.
       const MAX_AI_PAGES_PER_PATIENT = 15;
       const BATCH_SIZE = MAX_AI_PAGES_PER_PATIENT;
       const allM1Patients: any[] = [];
@@ -281,275 +399,133 @@ export default function OCRPage() {
       let skippedIncompleteNotice = "";
 
       
-if (docType === "ADULT_18") {
-  const starts = allPdfPages
-    .map((page, index) =>
-      page.documentMarker === "PATIENT_START" ? index : -1
-    )
-    .filter(index => index >= 0);
+      if (docType === "ADULT_18") {
+        // KEY 3 là nguồn ranh giới DUY NHẤT cho hồ sơ người lớn.
+        if (!adultClassification || adultClassification.status !== "OK" || !Array.isArray(adultClassification.patients)) {
+          throw new Error("Chưa có kết quả phân loại KEY 3. Hãy tải lại PDF để KEY 3 phân loại trước khi chạy M1/M2.");
+        }
 
-  if (starts.length === 0) {
-    // Không in nguyên văn OCR đầu trang vì có thể chứa họ tên và dữ liệu cá nhân.
-    // Chi tiết nhận diện từng trang được ghi an toàn tại [KSK Header Marker].
-    console.error(
-      "[KSK Header OCR Debug] Không tìm thấy PATIENT_START.",
-      allPdfPages
-        .filter(page => String(page.headerText || "").trim())
-        .slice(0, 12)
-        .map(page => ({
-          page: page.pageNumber,
-          hasHeaderText: true,
-          headerOcrChars: String(page.headerText || "").length,
-          marker: page.documentMarker || "NONE"
-        }))
-    );
-    throw new Error(
-      "OCR đã xử lý vùng đầu trang nhưng chưa gắn được PATIENT_START. Hãy kiểm tra các dòng [KSK Header Marker] để xem trang nào đang bị phân loại NONE hoặc LAB_START."
-    );
-  }
-
-  const leadingPagesNotice = starts[0] > 0
-    ? ` Đã tự động bỏ qua các trang đầu file trước trang PDF ${allPdfPages[starts[0]].pageNumber} vì chưa có dấu bắt đầu hồ sơ.`
-    : "";
-
-  const skippedIncompleteRanges: Array<{
-    id: number;
-    start: number;
-    reason: string;
-  }> = [];
-
-  const detectedRanges = starts.map((start, id) => {
-    const nextStart = starts[id + 1] ?? allPdfPages.length;
-
-    // Hồ sơ trung gian: điểm kết thúc chính xác là trang ngay trước
-    // PATIENT_START tiếp theo. Không phụ thuộc OCR patientEnd.
-    if (id < starts.length - 1) {
-      return { id, start, end: nextStart - 1 };
-    }
-
-    // Hồ sơ cuối file không có PATIENT_START kế tiếp nên vẫn cần
-    // kiểm tra bảo thủ bằng dấu hiệu trang kết luận.
-    const labIndex = allPdfPages.findIndex((page, index) =>
-      index >= start &&
-      index < nextStart &&
-      page.documentMarker === "LAB_START"
-    );
-
-    let patientEndIndex = -1;
-
-    if (labIndex >= 0) {
-      patientEndIndex = allPdfPages.findIndex((page, index) =>
-        index > labIndex &&
-        index < nextStart &&
-        page.patientEnd === true
-      );
-    }
-
-    if (patientEndIndex < 0) {
-      patientEndIndex = allPdfPages.findIndex((page, index) =>
-        index >= start &&
-        index < nextStart &&
-        page.patientEnd === true
-      );
-    }
-
-    if (patientEndIndex < 0) {
-      skippedIncompleteRanges.push({
-        id,
-        start,
-        reason: labIndex >= 0
-          ? "hồ sơ cuối file chưa nhận diện được trang kết luận sau phiếu xét nghiệm"
-          : "hồ sơ cuối file chưa nhận diện được trang kết luận cuối cùng của bác sĩ"
-      });
-      return null;
-    }
-
-    return { id, start, end: patientEndIndex };
-  });
-
-  adultRanges = detectedRanges.filter(
-    (
-      range
-    ): range is { id: number; start: number; end: number } =>
-      range !== null
-  );
-
-  const skippedStartPages = skippedIncompleteRanges.map(
-    item => allPdfPages[item.start].pageNumber
-  );
-
-  skippedIncompleteNotice = skippedStartPages.length > 0
-    ? ` Đã bỏ qua ${skippedStartPages.length} hồ sơ cuối file chưa xác định chắc chắn được trang kết luận (bắt đầu tại trang PDF ${skippedStartPages.slice(0, 10).join(", ")}${skippedStartPages.length > 10 ? ` và ${skippedStartPages.length - 10} hồ sơ khác` : ""}).`
-    : "";
-
-  if (adultRanges.length === 0) {
-    const reasonDetails = skippedIncompleteRanges
-      .slice(0, 5)
-      .map(item =>
-        `trang PDF ${allPdfPages[item.start].pageNumber}: ${item.reason}`
-      )
-      .join("; ");
-
-    throw new Error(
-      `Không xác định được phạm vi phiếu khám nào đủ tin cậy để gửi AI. Các hồ sơ trước hồ sơ cuối đã được phân ranh giới bằng PATIENT_START kế tiếp; hồ sơ cuối cần có dấu hiệu kết luận để tránh gửi một hồ sơ bị cắt cụt.${reasonDetails ? ` Chi tiết: ${reasonDetails}.` : " Vui lòng kiểm tra lại PDF."}`
-    );
-  }
-
-  /*
-   * Tạo danh sách trang thực sự gửi Gemini.
-   * Các trang có isLabPage=true sẽ bị loại.
-   * Trang kết luận sau xét nghiệm vẫn được giữ lại.
-   */
-  const getPatientAiPages = (range: {
-    id: number;
-    start: number;
-    end: number;
-  }): ValidPage[] => {
-    return allPdfPages
-      .slice(range.start, range.end + 1)
-      .filter(page => page.isLabPage !== true);
-  };
-
-  // Không cắt đôi một bệnh nhân ở giới hạn 15 trang.
-  for (const range of adultRanges) {
-    const aiPages = getPatientAiPages(range);
-
-    if (aiPages.length === 0) {
-      throw new Error(
-        `Hồ sơ bắt đầu ở trang PDF ${allPdfPages[range.start].pageNumber} không còn trang khám hợp lệ sau khi loại phiếu xét nghiệm.`
-      );
-    }
-
-    console.info("[KSK AI Page Count]", {
-      patientStartPage: allPdfPages[range.start].pageNumber,
-      segmentPageCount: range.end - range.start + 1,
-      excludedLabPages: range.end - range.start + 1 - aiPages.length,
-      aiPageCount: aiPages.length,
-      maxAllowed: MAX_AI_PAGES_PER_PATIENT
-    });
-
-    if (aiPages.length > MAX_AI_PAGES_PER_PATIENT) {
-      throw new Error(
-        `Hồ sơ bắt đầu ở trang PDF ${allPdfPages[range.start].pageNumber} có ${aiPages.length} trang khám cần gửi AI sau khi loại ${range.end - range.start + 1 - aiPages.length} trang xét nghiệm, vượt giới hạn ${MAX_AI_PAGES_PER_PATIENT} trang. Hãy kiểm tra [KSK Segmentation] và [KSK AI Page Count]; hệ thống không tự cắt hồ sơ để tránh mất ngữ cảnh.`
-      );
-    }
-  }
-
-  let cursor = 0;
-  let batchNumber = 0;
-
-  while (cursor < adultRanges.length) {
-    let lastRangeIndex = cursor;
-    let pageCount = 0;
-
-    while (lastRangeIndex < adultRanges.length) {
-      const candidate = adultRanges[lastRangeIndex];
-      const candidateLength = getPatientAiPages(candidate).length;
-
-      if (pageCount + candidateLength > BATCH_SIZE) break;
-
-      pageCount += candidateLength;
-      lastRangeIndex++;
-    }
-
-    // Luôn có ít nhất một bệnh nhân trong batch vì đã kiểm tra
-    // số trang từng bệnh nhân không vượt quá BATCH_SIZE.
-    if (lastRangeIndex === cursor) {
-      throw new Error("Không thể tạo lô gửi AI hợp lệ.");
-    }
-
-    const batchRanges = adultRanges.slice(cursor, lastRangeIndex);
-
-    const batchPages: ValidPage[] = [];
-
-    const requestRanges = batchRanges.map(range => {
-      const patientPages = getPatientAiPages(range);
-
-      const localStart = batchPages.length;
-      batchPages.push(...patientPages);
-
-      return {
-        segment_index: range.id,
-        page_start: localStart,
-        page_end: localStart + patientPages.length - 1
-      };
-    });
-
-    if (batchPages.length === 0 || batchPages.length > BATCH_SIZE) {
-      throw new Error(
-        "Lô gửi AI không hợp lệ sau khi loại các trang phiếu xét nghiệm."
-      );
-    }
-
-    batchNumber++;
-
-    setStatus(
-      `🧠 Đang gửi đợt ${batchNumber} — ${batchRanges.length} hồ sơ, ${batchPages.length}/15 trang khám cho M1 và M2 (đã loại trang xét nghiệm)...${batchNumber === 1 ? leadingPagesNotice + skippedIncompleteNotice : ""}`
-    );
-
-    const batchStartedAt = Date.now();
-
-    // Hai model nhận chính xác cùng một danh sách ảnh.
-    // Không dùng kết quả model này để thay thế model còn lại.
-    const [res1, res2] = await Promise.all([
-      fetchWithRetry("MODEL_1", batchPages, 3, requestRanges),
-      fetchWithRetry("MODEL_2", batchPages, 3, requestRanges)
-    ]);
-
-    console.info("[KSK Performance] Dual AI batch completed", {
-      batch: batchNumber,
-      patients: batchRanges.length,
-      pages: batchPages.length,
-      wallTimeMs: Date.now() - batchStartedAt
-    });
-
-    const attachAuthoritativeRanges = (
-      patients: any[],
-      model: string
-    ) => {
-      const mapped = new Map<number, any>();
-
-      (Array.isArray(patients) ? patients : []).forEach(patient => {
-        const segmentId = Number(patient.segment_index);
-
-        const range = adultRanges.find(
-          item => item.id === segmentId
+        const pageIndexByNumber = new Map<number, number>(
+          allPdfPages.map((page, index) => [page.pageNumber, index])
         );
-
-        if (!range || mapped.has(segmentId)) return;
-
-        mapped.set(segmentId, {
-          ...patient,
-          page_start: range.start,
-          page_end: range.end,
-          _sourceModel: model,
-          _segmentIndex: segmentId
+        adultRanges = adultClassification.patients.map((patient: any) => {
+          const mainPages = Array.isArray(patient.main_exam_pages) ? patient.main_exam_pages : [];
+          const indexes = mainPages.map((pageNumber: number) => pageIndexByNumber.get(Number(pageNumber)));
+          if (indexes.length === 0 || indexes.some((value: number | undefined) => value === undefined)) {
+            throw new Error(`Không tìm thấy đủ ảnh gốc MAIN_EXAM của hồ sơ ${Number(patient.segment_index) + 1}. Hãy tải lại PDF.`);
+          }
+          const validIndexes = indexes as number[];
+          const start = Math.min(...validIndexes);
+          const end = Math.max(...validIndexes);
+          if (end - start + 1 !== validIndexes.length) {
+            throw new Error(`Các trang MAIN_EXAM của hồ sơ ${Number(patient.segment_index) + 1} không liên tục trong cache ảnh. Hãy tải lại PDF.`);
+          }
+          return { id: Number(patient.segment_index), start, end };
         });
-      });
 
-      return mapped;
-    };
+        if (adultRanges.length === 0) throw new Error("KEY 3 không xác định được hồ sơ người lớn nào.");
+        if (adultRanges.some((range, index) => range.id !== index)) {
+          throw new Error("KEY 3 trả về segment_index không liên tục hoặc sai thứ tự.");
+        }
 
-    const mappedM1 = attachAuthoritativeRanges(
-      res1.patients,
-      "M1"
-    );
+        const leadingPagesNotice = adultClassification.preamble_pages?.length
+          ? ` Đã bỏ qua ${adultClassification.preamble_pages.length} trang đầu file không thuộc hồ sơ.`
+          : "";
 
-    const mappedM2 = attachAuthoritativeRanges(
-      res2.patients,
-      "M2"
-    );
+        const getPatientAiPages = (range: { id: number; start: number; end: number }): ValidPage[] =>
+          allPdfPages.slice(range.start, range.end + 1);
 
-    for (const range of batchRanges) {
-      const p1 = mappedM1.get(range.id);
-      const p2 = mappedM2.get(range.id);
+        // Kiểm tra giới hạn theo số trang MAIN_EXAM, không cắt hồ sơ.
+        for (const range of adultRanges) {
+          const aiPages = getPatientAiPages(range);
+          if (aiPages.length === 0) {
+            throw new Error(`Hồ sơ ${range.id + 1} không có trang MAIN_EXAM hợp lệ.`);
+          }
+          if (aiPages.length > MAX_AI_PAGES_PER_PATIENT) {
+            throw new Error(`Hồ sơ ${range.id + 1} có ${aiPages.length} trang MAIN_EXAM, vượt giới hạn ${MAX_AI_PAGES_PER_PATIENT}. Hệ thống không tự cắt hồ sơ.`);
+          }
+          console.info("[KSK KEY3 Patient Range]", {
+            segment_index: range.id,
+            originalPdfStart: aiPages[0].pageNumber,
+            originalPdfEnd: aiPages[aiPages.length - 1].pageNumber,
+            mainExamPageCount: aiPages.length
+          });
+        }
 
-      if (p1) allM1Patients.push(p1);
-      if (p2) allM2Patients.push(p2);
-    }
+        let cursor = 0;
+        let batchNumber = 0;
+        while (cursor < adultRanges.length) {
+          let lastRangeIndex = cursor;
+          let pageCount = 0;
+          while (lastRangeIndex < adultRanges.length) {
+            const candidateLength = getPatientAiPages(adultRanges[lastRangeIndex]).length;
+            if (pageCount + candidateLength > BATCH_SIZE) break;
+            pageCount += candidateLength;
+            lastRangeIndex++;
+          }
+          if (lastRangeIndex === cursor) throw new Error("Không thể tạo lô gửi AI hợp lệ mà không cắt hồ sơ.");
 
-    cursor = lastRangeIndex;
-  }
+          const batchRanges = adultRanges.slice(cursor, lastRangeIndex);
+          const batchPages: ValidPage[] = [];
+          const requestRanges = batchRanges.map(range => {
+            const patientPages = getPatientAiPages(range);
+            const localStart = batchPages.length;
+            batchPages.push(...patientPages);
+            return {
+              segment_index: range.id,
+              page_start: localStart,
+              page_end: localStart + patientPages.length - 1
+            };
+          });
+
+          if (batchPages.length === 0 || batchPages.length > BATCH_SIZE) {
+            throw new Error("Lô gửi AI không hợp lệ sau khi tạo từ MAIN_EXAM pages.");
+          }
+
+          batchNumber++;
+          setStatus(`🧠 Đang gửi đợt ${batchNumber} — ${batchRanges.length} hồ sơ, ${batchPages.length}/15 trang MAIN_EXAM cho M1 và M2...${batchNumber === 1 ? leadingPagesNotice : ""}`);
+          const batchStartedAt = Date.now();
+
+          // M1 và M2 nhận đúng cùng ảnh render từ PDF gốc, chạy độc lập song song.
+          const [res1, res2] = await Promise.all([
+            fetchWithRetry("MODEL_1", batchPages, 3, requestRanges),
+            fetchWithRetry("MODEL_2", batchPages, 3, requestRanges)
+          ]);
+
+          console.info("[KSK Performance] Dual AI batch completed", {
+            batch: batchNumber,
+            patients: batchRanges.length,
+            pages: batchPages.length,
+            wallTimeMs: Date.now() - batchStartedAt
+          });
+
+          const attachAuthoritativeRanges = (patients: any[], model: string) => {
+            const mapped = new Map<number, any>();
+            (Array.isArray(patients) ? patients : []).forEach(patient => {
+              const segmentId = Number(patient.segment_index);
+              const range = adultRanges.find(item => item.id === segmentId);
+              if (!range || mapped.has(segmentId)) return;
+              mapped.set(segmentId, {
+                ...patient,
+                page_start: range.start,
+                page_end: range.end,
+                _sourceModel: model,
+                _segmentIndex: segmentId
+              });
+            });
+            return mapped;
+          };
+
+          const mappedM1 = attachAuthoritativeRanges(res1.patients, "M1");
+          const mappedM2 = attachAuthoritativeRanges(res2.patients, "M2");
+          for (const range of batchRanges) {
+            const p1 = mappedM1.get(range.id);
+            const p2 = mappedM2.get(range.id);
+            if (p1) allM1Patients.push(p1);
+            if (p2) allM2Patients.push(p2);
+          }
+          cursor = lastRangeIndex;
+        }
       } else {
         // Giữ nguyên luồng chia lô AI cũ cho loại hồ sơ học sinh.
         const totalBatches = Math.ceil(allPdfPages.length / BATCH_SIZE);
@@ -602,7 +578,7 @@ if (docType === "ADULT_18") {
       let groups: Array<{ a: any; b: any; start: number; end: number; warning?: string }> = [];
 
       if (docType === "ADULT_18") {
-        // Ghép theo segment_index do OCR xác định, không dùng tên bệnh nhân làm khóa.
+        // Ghép theo segment_index do KEY 3 xác định, không dùng tên bệnh nhân làm khóa.
         const m1BySegment = new Map<number, any>(allM1Patients.map(p => [p._segmentIndex, p]));
         const m2BySegment = new Map<number, any>(allM2Patients.map(p => [p._segmentIndex, p]));
         groups = adultRanges.map(range => {
@@ -731,7 +707,7 @@ if (docType === "ADULT_18") {
       ]);
       console.groupEnd();
       const fullPipelineMs = uploadPreparationMsRef.current + aiRunTotalMs;
-      setStatus(`🎉 Hoàn tất ${allReconciledData.length} hồ sơ. AI: ${(aiRunTotalMs / 1000).toFixed(1)} giây; từ lúc tải PDF đến kết quả: ${(fullPipelineMs / 1000).toFixed(1)} giây. ${needsReview ? `Có ${needsReview} hồ sơ cần kiểm tra do thiếu kết quả từ một model.` : "M1 và M2 đã được đối chiếu theo đúng ranh giới OCR."}${skippedIncompleteNotice}`);
+      setStatus(`🎉 Hoàn tất ${allReconciledData.length} hồ sơ. AI: ${(aiRunTotalMs / 1000).toFixed(1)} giây; từ lúc tải PDF đến kết quả: ${(fullPipelineMs / 1000).toFixed(1)} giây. ${needsReview ? `Có ${needsReview} hồ sơ cần kiểm tra do thiếu kết quả từ một model.` : "M1 và M2 đã được đối chiếu theo ranh giới MAIN_EXAM do KEY 3 xác nhận."}${skippedIncompleteNotice}`);
     } catch (error: any) {
       console.error(error);
       setStatus("❌ Lỗi: " + error.message);
@@ -1034,8 +1010,7 @@ if (worksheet.pageSetup) {
       
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
         <h2>Hệ Thống Bóc Tách Hồ Sơ Hàng Loạt</h2>
-        <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-          
+        <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
           <label style={{ cursor: "pointer", background: "#3b82f6", color: "white", padding: "10px 20px", borderRadius: "8px", display: "flex", alignItems: "center", gap: "8px" }}>
             <Upload size={18} /> Chọn file PDF
             <input type="file" accept="application/pdf" onChange={handleFileUpload} style={{ display: "none" }} />
@@ -1047,7 +1022,7 @@ if (worksheet.pageSetup) {
               disabled={loading} 
               style={{ background: loading ? "#9ca3af" : "#10b981", color: "white", padding: "10px 20px", borderRadius: "8px", fontWeight: "bold", border: "none", cursor: loading ? "not-allowed" : "pointer" }}
             >
-              {loading ? "⏳ AI Đang Xử Lý..." : `🚀 Chạy AI Toàn Bộ File (${allPdfPages.length} trang)`}
+              {loading ? "⏳ AI Đang Xử Lý..." : `🚀 Chạy Dual AI (${allPdfPages.length} trang)`}
             </button>
           )}
 

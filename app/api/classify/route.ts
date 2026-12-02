@@ -1,0 +1,395 @@
+import { del, get } from "@vercel/blob";
+import { NextResponse } from "next/server";
+
+export const maxDuration = 300;
+
+const MODEL_NAME = "gemini-3.6-flash";
+const MAX_PDF_BYTES = 50 * 1024 * 1024;
+const MAX_PDF_PAGES = 1000;
+
+type ExcludedPage = { page: number; type: "LAB" | "ATTACHMENT" };
+type PatientClassification = {
+  segment_index: number;
+  start_page: number;
+  end_page: number;
+  main_exam_pages: number[];
+  excluded_pages: ExcludedPage[];
+};
+type ClassificationResult = {
+  status: "OK" | "REVIEW_REQUIRED";
+  total_pages: number;
+  preamble_pages: number[];
+  patients: PatientClassification[];
+  unknown_pages: number[];
+  error: string;
+};
+
+function uniqueSortedNumbers(values: unknown): number[] | null {
+  if (!Array.isArray(values)) return null;
+  const numbers = values.map(Number);
+  if (numbers.some(value => !Number.isInteger(value) || value < 1)) return null;
+  if (new Set(numbers).size !== numbers.length) return null;
+  return [...numbers].sort((a, b) => a - b);
+}
+
+function validateClassification(raw: any, totalPages: number): { value?: ClassificationResult; error?: string } {
+  if (!raw || typeof raw !== "object") return { error: "KEY 3 không trả về JSON object hợp lệ." };
+  if (Number(raw.total_pages) !== totalPages) {
+    return { error: `KEY 3 báo tổng ${raw.total_pages} trang, nhưng PDF gốc có ${totalPages} trang.` };
+  }
+
+  const unknownPages = uniqueSortedNumbers(raw.unknown_pages);
+  if (!unknownPages) return { error: "Danh sách unknown_pages không hợp lệ." };
+  if (unknownPages.length > 0 || raw.status !== "OK") {
+    return {
+      error: raw.error || `KEY 3 chưa phân loại chắc chắn ${unknownPages.length} trang. Hệ thống dừng để tránh sai ranh giới.`,
+      value: {
+        status: "REVIEW_REQUIRED",
+        total_pages: totalPages,
+        preamble_pages: Array.isArray(raw.preamble_pages) ? raw.preamble_pages : [],
+        patients: Array.isArray(raw.patients) ? raw.patients : [],
+        unknown_pages: unknownPages,
+        error: String(raw.error || "Có trang cần kiểm tra thủ công.")
+      }
+    };
+  }
+
+  const preamblePages = uniqueSortedNumbers(raw.preamble_pages);
+  if (!preamblePages || !Array.isArray(raw.patients) || raw.patients.length === 0) {
+    return { error: "KEY 3 thiếu preamble_pages hoặc không tìm thấy hồ sơ nào." };
+  }
+
+  const patients: PatientClassification[] = [];
+  let expectedStartPage = preamblePages.length + 1;
+  const allAssigned = new Set<number>(preamblePages);
+
+  // KEY 3 đôi khi đánh số segment_index từ 1 thay vì 0.
+  // Chấp nhận duy nhất hai quy ước liên tục: 0,1,2... hoặc 1,2,3...
+  // Dữ liệu trả về cho frontend luôn được chuẩn hóa về 0,1,2...
+  const firstSegmentIndex = Number(raw.patients[0]?.segment_index);
+  if (firstSegmentIndex !== 0 && firstSegmentIndex !== 1) {
+    return { error: "segment_index của hồ sơ đầu tiên phải bắt đầu từ 0 hoặc 1." };
+  }
+  const segmentIndexBase = firstSegmentIndex;
+
+  // Trang mở đầu không thuộc hồ sơ chỉ được phép là một đoạn liên tục từ trang 1.
+  if (preamblePages.some((page, index) => page !== index + 1)) {
+    return { error: "Các trang preamble phải là dãy liên tục bắt đầu từ trang 1." };
+  }
+
+  for (let index = 0; index < raw.patients.length; index++) {
+    const item = raw.patients[index];
+    const rawSegmentIndex = Number(item?.segment_index);
+    const segmentIndex = rawSegmentIndex - segmentIndexBase;
+    const startPage = Number(item?.start_page);
+    const endPage = Number(item?.end_page);
+    if (!Number.isInteger(rawSegmentIndex) || segmentIndex !== index) {
+      return {
+        error: `segment_index của hồ sơ thứ ${index + 1} không liên tục. KEY 3 phải trả dãy ${
+          segmentIndexBase === 0 ? "0, 1, 2..." : "1, 2, 3..."
+        }. Giá trị nhận được: ${String(item?.segment_index)}.`
+      };
+    }
+    if (!Number.isInteger(startPage) || !Number.isInteger(endPage) || startPage !== expectedStartPage || endPage < startPage || endPage > totalPages) {
+      return { error: `Khoảng trang hồ sơ ${index + 1} không liên tục hoặc nằm ngoài PDF.` };
+    }
+
+    const mainPages = uniqueSortedNumbers(item.main_exam_pages);
+    if (!mainPages || mainPages.length === 0) return { error: `Hồ sơ ${index + 1} không có main_exam_pages hợp lệ.` };
+    if (mainPages[0] !== startPage) return { error: `Trang đầu hồ sơ ${index + 1} phải là trang MAIN_EXAM đầu tiên.` };
+    if (mainPages.length > 15) return { error: `Hồ sơ ${index + 1} có ${mainPages.length} trang MAIN_EXAM, vượt giới hạn 15 trang.` };
+
+    if (!Array.isArray(item.excluded_pages)) return { error: `excluded_pages của hồ sơ ${index + 1} không hợp lệ.` };
+    const excludedPages: ExcludedPage[] = [];
+    for (const excluded of item.excluded_pages) {
+      const page = Number(excluded?.page);
+      const type = excluded?.type;
+      if (!Number.isInteger(page) || page < startPage || page > endPage || (type !== "LAB" && type !== "ATTACHMENT")) {
+        return { error: `Trang LAB/ATTACHMENT trong hồ sơ ${index + 1} có dữ liệu không hợp lệ.` };
+      }
+      excludedPages.push({ page, type });
+    }
+
+    const localAssignments = [...mainPages, ...excludedPages.map(item => item.page)];
+    if (new Set(localAssignments).size !== localAssignments.length) {
+      return { error: `Có trang bị phân loại trùng trong hồ sơ ${index + 1}.` };
+    }
+    const expectedPages = Array.from({ length: endPage - startPage + 1 }, (_, offset) => startPage + offset);
+    const sortedAssignments = [...localAssignments].sort((a, b) => a - b);
+    if (expectedPages.length !== sortedAssignments.length || expectedPages.some((page, pageIndex) => page !== sortedAssignments[pageIndex])) {
+      return { error: `KEY 3 bỏ sót hoặc gán thừa trang trong hồ sơ ${index + 1}.` };
+    }
+
+    for (const page of localAssignments) {
+      if (allAssigned.has(page)) return { error: `Trang PDF ${page} được gán cho nhiều vùng.` };
+      allAssigned.add(page);
+    }
+
+    patients.push({
+      segment_index: segmentIndex,
+      start_page: startPage,
+      end_page: endPage,
+      main_exam_pages: mainPages,
+      excluded_pages: excludedPages.sort((a, b) => a.page - b.page)
+    });
+    expectedStartPage = endPage + 1;
+  }
+
+  if (patients[patients.length - 1].end_page !== totalPages) {
+    return { error: "Hồ sơ cuối không kết thúc ở trang cuối PDF; có trang cuối chưa được gán." };
+  }
+  if (allAssigned.size !== totalPages) {
+    return { error: "Tổng hợp phân loại không bao phủ chính xác toàn bộ trang PDF." };
+  }
+
+  return {
+    value: {
+      status: "OK",
+      total_pages: totalPages,
+      preamble_pages: preamblePages,
+      patients,
+      unknown_pages: [],
+      error: ""
+    }
+  };
+}
+
+async function uploadPdfToGemini(pdfBytes: Uint8Array, apiKey: string): Promise<{ name: string; uri: string }> {
+  const startResponse = await fetch("https://generativelanguage.googleapis.com/upload/v1beta/files", {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": apiKey,
+      "X-Goog-Upload-Protocol": "resumable",
+      "X-Goog-Upload-Command": "start",
+      "X-Goog-Upload-Header-Content-Length": String(pdfBytes.byteLength),
+      "X-Goog-Upload-Header-Content-Type": "application/pdf",
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ file: { display_name: `ksk-key3-${Date.now()}` } })
+  });
+  if (!startResponse.ok) {
+    const errorText = await startResponse.text();
+    throw new Error(`Gemini Files API không khởi tạo được upload (${startResponse.status}): ${errorText.slice(0, 700)}`);
+  }
+
+  const uploadUrl = startResponse.headers.get("x-goog-upload-url");
+  if (!uploadUrl) throw new Error("Gemini Files API không trả về URL upload tiếp tục.");
+
+  const finalizeResponse = await fetch(uploadUrl, {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": apiKey,
+      "X-Goog-Upload-Offset": "0",
+      "X-Goog-Upload-Command": "upload, finalize",
+      "Content-Type": "application/pdf"
+    },
+    body: pdfBytes as BodyInit
+  });
+  const finalizeData = await finalizeResponse.json();
+  if (!finalizeResponse.ok || !finalizeData?.file?.name || !finalizeData?.file?.uri) {
+    throw new Error(`Gemini Files API upload thất bại (${finalizeResponse.status}): ${finalizeData?.error?.message || "Không nhận được file URI."}`);
+  }
+  return { name: finalizeData.file.name, uri: finalizeData.file.uri };
+}
+
+async function waitForGeminiFile(fileName: string, apiKey: string): Promise<void> {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/${fileName}`, {
+      headers: { "x-goog-api-key": apiKey },
+      cache: "no-store"
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(`Không kiểm tra được trạng thái file Gemini: ${data?.error?.message || response.statusText}`);
+    const state = data?.state || data?.file?.state;
+    if (state === "ACTIVE") return;
+    if (state === "FAILED") throw new Error("Gemini không xử lý được PDF đã upload.");
+    await new Promise(resolve => setTimeout(resolve, 1500));
+  }
+  throw new Error("Gemini Files API xử lý PDF quá lâu; đã hết thời gian chờ trạng thái ACTIVE.");
+}
+
+function buildClassificationPrompt(totalPages: number): string {
+  return `Bạn là hệ thống phân loại trang PDF hồ sơ khám sức khỏe NGƯỜI LỚN tại Việt Nam. Bạn chỉ phân loại loại trang và ranh giới hồ sơ; KHÔNG trích xuất thông tin cá nhân hoặc dữ liệu y tế.
+
+PDF có chính xác ${totalPages} trang. Tất cả số trang trong JSON bắt đầu từ 1 theo thứ tự trang PDF gốc.
+
+CÁC LOẠI TRANG:
+- MAIN_EXAM: trang thuộc GIẤY KHÁM SỨC KHỎE chính của người lớn, gồm các trang biểu mẫu khám chính và trang kết luận của bác sĩ nằm trong chính bộ biểu mẫu đó.
+- LAB: phiếu kết quả xét nghiệm và trang bảng chỉ số xét nghiệm/cận lâm sàng.
+- ATTACHMENT: tài liệu đính kèm/phụ lục khác không phải giấy khám sức khỏe chính, ví dụ siêu âm, X-quang, điện tim, giấy tờ bổ sung.
+- UNKNOWN: không thể xác định chắc chắn một trang thuộc loại nào.
+
+QUY TẮC RANH GIỚI BẮT BUỘC:
+1. Một hồ sơ bệnh nhân LUÔN bắt đầu bằng trang đầu tiên của một GIẤY KHÁM SỨC KHỎE chính mới (MAIN_EXAM). Chỉ một biểu mẫu khám chính mới mới được mở hồ sơ mới.
+2. Các trang MAIN_EXAM tiếp theo thuộc cùng biểu mẫu khám chính cho đến khi kết thúc bộ biểu mẫu khám chính.
+3. Mọi trang LAB hoặc ATTACHMENT xuất hiện sau bộ biểu mẫu khám chính của bệnh nhân B và trước trang MAIN_EXAM đầu tiên của bệnh nhân C vẫn thuộc hồ sơ B. Không được chuyển chúng sang bệnh nhân C.
+4. Hồ sơ hiện tại chỉ kết thúc NGAY TRƯỚC trang MAIN_EXAM đầu tiên của bệnh nhân kế tiếp. Không dùng trang kết luận, chữ ký, dấu mộc hoặc số trang để mở hồ sơ mới.
+5. Không được coi trang LAB/ATTACHMENT là bệnh nhân mới. Không được gộp/tách một hồ sơ chỉ vì số trang hoặc nội dung kết luận.
+6. Những trang đầu PDF trước hồ sơ đầu tiên (bìa, trang trống, tài liệu chung không gắn với bệnh nhân đầu tiên) được đưa vào preamble_pages. Chỉ cho phép preamble_pages là đoạn liên tục bắt đầu từ trang 1.
+7. Mỗi trang từ trang bắt đầu hồ sơ đầu tiên đến trang cuối PDF phải được gán chính xác một lần vào main_exam_pages hoặc excluded_pages của đúng một hồ sơ. Không bỏ sót, không trùng, không gán hai hồ sơ.
+8. Mỗi bệnh nhân có start_page bằng trang MAIN_EXAM đầu tiên của hồ sơ; end_page bằng trang ngay trước start_page của bệnh nhân tiếp theo. Hồ sơ cuối có end_page bằng ${totalPages}.
+9. main_exam_pages chỉ chứa các trang MAIN_EXAM. excluded_pages chứa tất cả trang LAB/ATTACHMENT trong phạm vi hồ sơ và mỗi phần tử có page cùng type chính xác là LAB hoặc ATTACHMENT.
+10. Không được đưa LAB hoặc ATTACHMENT vào main_exam_pages. Không tự suy đoán khi mơ hồ; đưa số trang vào unknown_pages và status=REVIEW_REQUIRED.
+11. Mỗi hồ sơ phải có từ 1 đến 15 trang MAIN_EXAM. Nếu có hơn 15 trang, vẫn báo đủ trong JSON nhưng status=REVIEW_REQUIRED và giải thích trong error; không tự cắt hồ sơ.
+12. Không trích xuất tên, ngày sinh, CCCD, bệnh lý hoặc bất kỳ trường dữ liệu nào khác.
+13. segment_index là số thứ tự hồ sơ, BẮT ĐẦU TỪ 0: hồ sơ đầu tiên = 0, hồ sơ thứ hai = 1, hồ sơ thứ ba = 2; tăng liên tục, không bỏ số, không trùng số.
+
+TRẢ VỀ DUY NHẤT JSON đúng schema. Không markdown, không giải thích bên ngoài JSON. `;
+}
+
+export async function POST(request: Request) {
+  // Endpoint không yêu cầu mật khẩu ứng dụng; PDF Blob vẫn được giữ ở chế độ private.
+  const startedAt = Date.now();
+  let blobPath = "";
+  let geminiFileName = "";
+  const apiKey = process.env.GEMINI_API_KEY_3;
+
+  try {
+    const body = await request.json();
+    blobPath = String(body?.pathname || "");
+    const totalPages = Number(body?.totalPages);
+    if (!apiKey) {
+      return NextResponse.json({ error: "Chưa cấu hình GEMINI_API_KEY_3 trên Vercel." }, { status: 500 });
+    }
+    if (!blobPath.startsWith("ksk-temp/") || !blobPath.toLowerCase().endsWith(".pdf")) {
+      return NextResponse.json({ error: "Đường dẫn PDF tạm trên Blob không hợp lệ." }, { status: 400 });
+    }
+    if (!Number.isInteger(totalPages) || totalPages < 1 || totalPages > MAX_PDF_PAGES) {
+      return NextResponse.json({ error: `Số trang PDF phải từ 1 đến ${MAX_PDF_PAGES}.` }, { status: 400 });
+    }
+
+    const blobResult = await get(blobPath, { access: "private", useCache: false });
+    if (!blobResult || blobResult.statusCode !== 200) {
+      return NextResponse.json({ error: "Không tìm thấy PDF trong Vercel Blob hoặc không có quyền đọc." }, { status: 404 });
+    }
+    const pdfBytes = new Uint8Array(await new Response(blobResult.stream).arrayBuffer());
+    if (pdfBytes.byteLength > MAX_PDF_BYTES) {
+      return NextResponse.json({ error: `PDF nén còn ${(pdfBytes.byteLength / 1024 / 1024).toFixed(1)} MB, vượt giới hạn 50 MB Gemini.` }, { status: 413 });
+    }
+    if (pdfBytes.byteLength < 100) {
+      return NextResponse.json({ error: "File PDF trên Blob rỗng hoặc không hợp lệ." }, { status: 400 });
+    }
+
+    const uploadStartedAt = Date.now();
+    const geminiFile = await uploadPdfToGemini(pdfBytes, apiKey);
+    geminiFileName = geminiFile.name;
+    const geminiUploadMs = Date.now() - uploadStartedAt;
+    await waitForGeminiFile(geminiFile.name, apiKey);
+
+    const schema = {
+      type: "OBJECT",
+      properties: {
+        status: { type: "STRING", enum: ["OK", "REVIEW_REQUIRED"] },
+        total_pages: { type: "INTEGER" },
+        preamble_pages: { type: "ARRAY", items: { type: "INTEGER" } },
+        patients: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              segment_index: { type: "INTEGER" },
+              start_page: { type: "INTEGER" },
+              end_page: { type: "INTEGER" },
+              main_exam_pages: { type: "ARRAY", items: { type: "INTEGER" } },
+              excluded_pages: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    page: { type: "INTEGER" },
+                    type: { type: "STRING", enum: ["LAB", "ATTACHMENT"] }
+                  },
+                  required: ["page", "type"]
+                }
+              }
+            },
+            required: ["segment_index", "start_page", "end_page", "main_exam_pages", "excluded_pages"]
+          }
+        },
+        unknown_pages: { type: "ARRAY", items: { type: "INTEGER" } },
+        error: { type: "STRING" }
+      },
+      required: ["status", "total_pages", "preamble_pages", "patients", "unknown_pages", "error"]
+    };
+
+    const modelStartedAt = Date.now();
+    const modelResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent`, {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        contents: [{
+          parts: [
+            { text: buildClassificationPrompt(totalPages) },
+            { fileData: { mimeType: "application/pdf", fileUri: geminiFile.uri } }
+          ]
+        }],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: "application/json",
+          responseSchema: schema
+        }
+      })
+    });
+    const modelData = await modelResponse.json();
+    const geminiWaitMs = Date.now() - modelStartedAt;
+    if (!modelResponse.ok || modelData?.error) {
+      throw new Error(`Gemini KEY 3 lỗi (${modelResponse.status}): ${modelData?.error?.message || "Không nhận được phản hồi."}`);
+    }
+
+    const resultText = modelData?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join("").trim();
+    if (!resultText) throw new Error("Gemini KEY 3 không trả về JSON phân loại.");
+    let raw: any;
+    try {
+      raw = JSON.parse(resultText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
+    } catch {
+      throw new Error("Gemini KEY 3 trả về JSON không đọc được; hệ thống dừng để tránh phân nhóm sai.");
+    }
+
+    const validation = validateClassification(raw, totalPages);
+    if (!validation.value) {
+      return NextResponse.json({
+        error: validation.error || "Kết quả KEY 3 không qua kiểm tra ranh giới.",
+        unknownPages: Array.isArray(raw?.unknown_pages) ? raw.unknown_pages : []
+      }, { status: 422 });
+    }
+    if (validation.error || validation.value.status !== "OK") {
+      return NextResponse.json({
+        error: validation.error || validation.value.error || "KEY 3 yêu cầu kiểm tra thủ công.",
+        unknownPages: validation.value.unknown_pages,
+        classification: validation.value
+      }, { status: 422 });
+    }
+
+    const performance = {
+      model: MODEL_NAME,
+      pdfBytes: pdfBytes.byteLength,
+      totalPages,
+      patientCount: validation.value.patients.length,
+      mainExamPages: validation.value.patients.reduce((sum, patient) => sum + patient.main_exam_pages.length, 0),
+      excludedPages: validation.value.patients.reduce((sum, patient) => sum + patient.excluded_pages.length, 0),
+      geminiUploadMs,
+      geminiWaitMs,
+      totalServerMs: Date.now() - startedAt
+    };
+    console.info("[KSK Performance] KEY3 classification", performance);
+    return NextResponse.json({ classification: validation.value, performance });
+  } catch (error: any) {
+    console.error("[KSK KEY3 Error]", error?.message || error);
+    return NextResponse.json({ error: error?.message || "Lỗi phân loại PDF bằng KEY 3." }, { status: 500 });
+  } finally {
+    if (geminiFileName && apiKey) {
+      await fetch(`https://generativelanguage.googleapis.com/v1beta/${geminiFileName}`, {
+        method: "DELETE",
+        headers: { "x-goog-api-key": apiKey }
+      }).catch(() => undefined);
+    }
+    if (blobPath.startsWith("ksk-temp/")) {
+      await del(blobPath).catch(error => {
+        console.warn("[KSK Blob] Không xóa được PDF tạm:", error);
+      });
+    }
+  }
+}

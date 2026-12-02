@@ -1,5 +1,6 @@
 
 import * as pdfjsLib from "pdfjs-dist";
+import { PDFDocument } from "pdf-lib";
 
 // Dùng worker cùng phiên bản với pdfjs-dist đang cài trong dự án.
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
@@ -276,7 +277,8 @@ export async function extractAndFilterPages(
 
   const pdfLoadStartedAt = Date.now();
   const arrayBuffer = await file.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  const pdfLoadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+  const pdf = await pdfLoadingTask.promise;
 
   metrics.pdfLoadMs = Date.now() - pdfLoadStartedAt;
   metrics.totalPages = pdf.numPages;
@@ -806,7 +808,7 @@ export async function extractAndFilterPages(
       ocrWorkers.map(worker => worker.terminate())
     );
 
-    await pdf.cleanup();
+    await pdfLoadingTask.destroy();
   }
 
   metrics.validPages = validPages.length;
@@ -817,4 +819,210 @@ export async function extractAndFilterPages(
   console.groupEnd();
 
   return validPages.length > 0 ? [validPages] : [];
+}
+
+
+/**
+ * Nén PDF dành RIÊNG cho KEY 3 phân loại loại trang.
+ * PDF này được raster hóa ở độ phân giải vừa đủ để đọc tiêu đề biểu mẫu.
+ * Không dùng bản nén này cho M1/M2: hai model sẽ nhận ảnh render từ PDF gốc.
+ */
+export interface CompressedPdfResult {
+  file: File;
+  totalPages: number;
+  originalSizeBytes: number;
+  compressedSizeBytes: number;
+}
+
+function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const commaIndex = dataUrl.indexOf(",");
+  if (commaIndex < 0) throw new Error("Không thể mã hóa ảnh PDF.");
+  const binary = atob(dataUrl.slice(commaIndex + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+export async function compressPdfForClassification(
+  file: File,
+  onProgress?: (processedPages: number, totalPages: number) => void
+): Promise<CompressedPdfResult> {
+  const sourceBytes = await file.arrayBuffer();
+  const sourcePdfLoadingTask = pdfjsLib.getDocument({ data: sourceBytes });
+  const sourcePdf = await sourcePdfLoadingTask.promise;
+  const totalPages = sourcePdf.numPages;
+  const outputPdf = await PDFDocument.create();
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d", { willReadFrequently: false });
+
+  if (!context) {
+    await sourcePdfLoadingTask.destroy();
+    throw new Error("Trình duyệt không thể khởi tạo canvas để nén PDF.");
+  }
+
+  try {
+    for (let pageNumber = 1; pageNumber <= totalPages; pageNumber++) {
+      const page = await sourcePdf.getPage(pageNumber);
+      try {
+        // KEY 3 chỉ cần phân loại biểu mẫu, không cần độ phân giải dùng để đọc chữ viết tay.
+        const sourceViewport = page.getViewport({ scale: 1 });
+        const renderViewport = page.getViewport({ scale: 1.25 });
+        canvas.width = Math.ceil(renderViewport.width);
+        canvas.height = Math.ceil(renderViewport.height);
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({
+          canvasContext: context,
+          viewport: renderViewport
+        } as any).promise;
+
+        const jpegBytes = dataUrlToBytes(canvas.toDataURL("image/jpeg", 0.72));
+        const embeddedImage = await outputPdf.embedJpg(jpegBytes);
+        const outputPage = outputPdf.addPage([
+          sourceViewport.width,
+          sourceViewport.height
+        ]);
+        outputPage.drawImage(embeddedImage, {
+          x: 0,
+          y: 0,
+          width: sourceViewport.width,
+          height: sourceViewport.height
+        });
+      } finally {
+        page.cleanup();
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+
+      if (onProgress && (pageNumber === 1 || pageNumber % 2 === 0 || pageNumber === totalPages)) {
+        onProgress(pageNumber, totalPages);
+      }
+    }
+
+    const compressedBytes = await outputPdf.save({ useObjectStreams: true });
+    const outputBlob = new Blob([compressedBytes as BlobPart], { type: "application/pdf" });
+    const safeName = file.name.replace(/\.pdf$/i, "").replace(/[^a-zA-Z0-9._-]+/g, "_");
+    const compressedFile = new File([outputBlob], `${safeName}.key3-compressed.pdf`, {
+      type: "application/pdf",
+      lastModified: Date.now()
+    });
+
+    return {
+      file: compressedFile,
+      totalPages,
+      originalSizeBytes: file.size,
+      compressedSizeBytes: compressedFile.size
+    };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    await sourcePdfLoadingTask.destroy();
+  }
+}
+
+/**
+ * Render CHỈ các trang MAIN_EXAM đã được KEY 3 xác nhận từ PDF GỐC.
+ * Không chạy Tesseract, không OCR đầu trang/footer và không dùng PDF nén.
+ */
+export async function renderSelectedPdfPages(
+  file: File,
+  requestedPageNumbers: number[],
+  onProgress?: (processedPages: number, totalPages: number) => void
+): Promise<ValidPage[]> {
+  const pageNumbers = Array.from(new Set(requestedPageNumbers))
+    .filter(value => Number.isInteger(value) && value >= 1)
+    .sort((a, b) => a - b);
+
+  if (pageNumbers.length === 0) {
+    throw new Error("KEY 3 không trả về trang MAIN_EXAM hợp lệ.");
+  }
+
+  const pdfBytes = await file.arrayBuffer();
+  const pdfLoadingTask = pdfjsLib.getDocument({ data: pdfBytes });
+  const pdf = await pdfLoadingTask.promise;
+  const invalidPage = pageNumbers.find(pageNumber => pageNumber > pdf.numPages);
+  if (invalidPage) {
+    await pdfLoadingTask.destroy();
+    throw new Error(`KEY 3 trả về số trang ${invalidPage} vượt quá ${pdf.numPages} trang PDF gốc.`);
+  }
+
+  const output: ValidPage[] = [];
+  const displayCanvas = document.createElement("canvas");
+  const aiCanvas = document.createElement("canvas");
+  const displayContext = displayCanvas.getContext("2d", { willReadFrequently: false });
+  const aiContext = aiCanvas.getContext("2d", { willReadFrequently: false });
+
+  if (!displayContext || !aiContext) {
+    await pdfLoadingTask.destroy();
+    throw new Error("Trình duyệt không thể khởi tạo canvas để render trang khám.");
+  }
+
+  try {
+    for (let index = 0; index < pageNumbers.length; index++) {
+      const pageNumber = pageNumbers[index];
+      const page = await pdf.getPage(pageNumber);
+      try {
+        // Giữ chất lượng ảnh gốc tương đương pipeline trước đây cho M1/M2.
+        const displayViewport = page.getViewport({ scale: 1.8 });
+        displayCanvas.width = Math.ceil(displayViewport.width);
+        displayCanvas.height = Math.ceil(displayViewport.height);
+        displayContext.fillStyle = "#ffffff";
+        displayContext.fillRect(0, 0, displayCanvas.width, displayCanvas.height);
+        await page.render({
+          canvasContext: displayContext,
+          viewport: displayViewport
+        } as any).promise;
+
+        const displayBase64 = displayCanvas.toDataURL("image/jpeg", 0.82);
+
+        const aiScale = 1.35 / 1.8;
+        aiCanvas.width = Math.max(1, Math.round(displayCanvas.width * aiScale));
+        aiCanvas.height = Math.max(1, Math.round(displayCanvas.height * aiScale));
+        aiContext.fillStyle = "#ffffff";
+        aiContext.fillRect(0, 0, aiCanvas.width, aiCanvas.height);
+        aiContext.imageSmoothingEnabled = true;
+        aiContext.imageSmoothingQuality = "high";
+        aiContext.drawImage(
+          displayCanvas,
+          0,
+          0,
+          displayCanvas.width,
+          displayCanvas.height,
+          0,
+          0,
+          aiCanvas.width,
+          aiCanvas.height
+        );
+        const base64 = aiCanvas.toDataURL("image/jpeg", 0.80);
+
+        output.push({
+          pageNumber,
+          base64,
+          displayBase64,
+          documentMarker: null,
+          headerText: "",
+          patientEnd: false,
+          isLabPage: false
+        });
+      } finally {
+        page.cleanup();
+        displayCanvas.width = 0;
+        displayCanvas.height = 0;
+        aiCanvas.width = 0;
+        aiCanvas.height = 0;
+      }
+
+      if (onProgress && (index === 0 || (index + 1) % 2 === 0 || index + 1 === pageNumbers.length)) {
+        onProgress(index + 1, pageNumbers.length);
+      }
+    }
+  } finally {
+    displayCanvas.width = 0;
+    displayCanvas.height = 0;
+    aiCanvas.width = 0;
+    aiCanvas.height = 0;
+    await pdfLoadingTask.destroy();
+  }
+
+  return output;
 }

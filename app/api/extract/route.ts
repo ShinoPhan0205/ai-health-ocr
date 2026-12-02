@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 
-// Cấu hình tăng Timeout cho Next.js / Vercel (cho phép chạy tối đa 60 giây)
-export const maxDuration = 60;
+// Hobby + Fluid Compute: tối đa 300 giây cho mỗi invocation.
+export const maxDuration = 300;
 
 export async function POST(req: Request) {
+  // Endpoint không yêu cầu mật khẩu ứng dụng theo cấu hình sử dụng cá nhân.
   const routeStartedAt = Date.now();
   let requestPrepMs = 0;
   let geminiWaitMs = 0;
@@ -32,7 +33,7 @@ export async function POST(req: Request) {
         const end = Number(range?.page_end);
         const segmentIndex = Number(range?.segment_index);
         if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= pages.length) {
-          return NextResponse.json({ error: "Khoảng trang bệnh nhân do OCR cung cấp không hợp lệ." }, { status: 400 });
+          return NextResponse.json({ error: "Khoảng trang bệnh nhân do KEY 3 cung cấp không hợp lệ." }, { status: 400 });
         }
       }
     }
@@ -118,15 +119,15 @@ Nếu thông tin không có/không đọc được, dùng chuỗi rỗng. Chỉ 
     } else {
       prompt = Array.isArray(patientRanges)
         ? `Bạn là chuyên gia trích xuất dữ liệu hồ sơ khám sức khỏe người lớn từ ảnh scan.
-RANH GIỚI BỆNH NHÂN ĐÃ ĐƯỢC OCR VÀ THUẬT TOÁN XÁC ĐỊNH TRƯỚC. KHÔNG ĐƯỢC TỰ CHIA LẠI, GỘP, TÁCH, ĐỔI THỨ TỰ HOẶC SUY ĐOÁN RANH GIỚI.
+RANH GIỚI BỆNH NHÂN ĐÃ ĐƯỢC KEY 3 PHÂN LOẠI PDF VÀ BACKEND KIỂM TRA TRƯỚC. KHÔNG ĐƯỢC TỰ CHIA LẠI, GỘP, TÁCH, ĐỔI THỨ TỰ HOẶC SUY ĐOÁN RANH GIỚI.
 Các khoảng trang dưới đây là CHÍNH XÁC và tính theo chỉ số ảnh trong request, bắt đầu từ 0:
 ${JSON.stringify(patientRanges)}
 YÊU CẦU TRÍCH XUẤT VÀ ĐỌC KHÁM LÂM SÀNG:
 1. Trả về đúng một object cho MỖI segment_index được cung cấp, theo đúng thứ tự danh sách.
-2. segment_index phải được sao chép nguyên vẹn; page_start/page_end phải giữ đúng khoảng OCR cung cấp.
+2. segment_index phải được sao chép nguyên vẹn; page_start/page_end phải giữ đúng khoảng trang do KEY 3 cung cấp.
 3. Chỉ đọc trang thuộc đúng segment. Không lấy dữ liệu của bệnh nhân khác.
 4. Hai model hoạt động độc lập, tự đọc ảnh gốc; không giả định hoặc sao chép kết quả của model còn lại.
-5. Đọc lần lượt TẤT CẢ các ảnh được cung cấp trong segment. Ranh giới segment đã được frontend xác định: với hồ sơ ở giữa file, segment kết thúc ngay trước PATIENT_START của bệnh nhân kế tiếp; với hồ sơ cuối file, frontend dùng dấu hiệu trang kết luận để kiểm tra tính đầy đủ. Các trang có tiêu đề phiếu kết quả xét nghiệm đã được frontend loại riêng; không tự chia lại hoặc kéo dài ranh giới. Không bỏ qua phần khám lâm sàng, dấu mộc, chữ viết tay, dấu tick, số phân loại hoặc kết luận ở bất kỳ trang nào được cung cấp.
+5. Đọc lần lượt TẤT CẢ các ảnh được cung cấp trong segment. Ranh giới segment do KEY 3 phân loại trên toàn bộ PDF; chỉ các trang MAIN_EXAM được gửi trong request, LAB/ATTACHMENT đã bị loại trước đó. Không tự chia lại hoặc kéo dài ranh giới. Không bỏ qua phần khám lâm sàng, dấu mộc, chữ viết tay, dấu tick, số phân loại hoặc kết luận ở bất kỳ trang nào được cung cấp.
 6. Không để trống trường nếu trên ảnh có nội dung đọc được. Nếu thực sự không có nội dung hoặc không thể đọc sau khi đã xem kỹ thì mới trả chuỗi rỗng. Không tự bịa dữ liệu.
 7. Không dùng họ tên làm căn cứ thay đổi ranh giới.
 8. Đọc đầy đủ các câu hỏi tiền sử gia đình và tiền sử bản thân TSGD_* và TSBT_*. Với Có/Không, đọc dấu đánh dấu thực tế. Nếu biểu mẫu quy định mặc định là Không và không có dấu xác nhận Có thì dùng Không; nếu không xác định được dấu thì để trống.
@@ -170,7 +171,7 @@ QUY TẮC: page_start/page_end là chỉ số ảnh trong lô từ 0; không dù
         items: {
           type: "OBJECT",
           properties: {
-            segment_index: { type: "INTEGER", description: "Mã segment OCR cung cấp; phải giữ nguyên" },
+            segment_index: { type: "INTEGER", description: "Mã segment KEY 3 cung cấp; phải giữ nguyên" },
             page_start: { type: "INTEGER", description: "Trang bắt đầu (tính từ 0)" },
             page_end: { type: "INTEGER", description: "Trang kết thúc (tính từ 0)" },
             MA_CSKCB: { type: "STRING", description: "Mã cơ sở khám bệnh, chữa bệnh gồm 05 ký tự nếu có trên hồ sơ" },

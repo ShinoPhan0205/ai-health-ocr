@@ -9,11 +9,13 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@vercel/blob": "^2.3.0",
     "exceljs": "^4.4.0",
     "idb-keyval": "^6.3.0",
     "localforage": "^1.10.0",
     "lucide-react": "^1.70.0",
     "next": "16.4.5",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "react": "19.3.0",
     "react-dom": "19.3.0",
