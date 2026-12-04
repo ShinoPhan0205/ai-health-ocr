@@ -37,6 +37,41 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
   if (Number(raw.total_pages) !== totalPages) {
     return { error: `KEY 3 báo tổng ${raw.total_pages} trang, nhưng PDF gốc có ${totalPages} trang.` };
   }
+  if (Array.isArray(raw.patients)) {
+    const originalPatients = raw.patients;
+
+    raw = {
+      ...raw,
+      patients: originalPatients.map((patient: any, index: number) => {
+        if (index >= originalPatients.length - 1) {
+          return patient;
+        }
+
+        const currentEndPage = Number(patient?.end_page);
+        const nextStartPage = Number(
+          originalPatients[index + 1]?.start_page
+        );
+
+        if (
+          Number.isInteger(currentEndPage) &&
+          Number.isInteger(nextStartPage) &&
+          currentEndPage === nextStartPage
+        ) {
+          console.warn(
+            `[KSK KEY3] Tự sửa ranh giới hồ sơ ${index}: ` +
+            `end_page ${currentEndPage} -> ${nextStartPage - 1}`
+          );
+
+          return {
+            ...patient,
+            end_page: nextStartPage - 1
+          };
+        }
+
+        return patient;
+      })
+    };
+  }
 
   const unknownPages = uniqueSortedNumbers(raw.unknown_pages);
   if (!unknownPages) return { error: "Danh sách unknown_pages không hợp lệ." };
@@ -114,16 +149,58 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
     if (new Set(localAssignments).size !== localAssignments.length) {
       return { error: `Có trang bị phân loại trùng trong hồ sơ ${index + 1}.` };
     }
-    const expectedPages = Array.from({ length: endPage - startPage + 1 }, (_, offset) => startPage + offset);
-    const sortedAssignments = [...localAssignments].sort((a, b) => a - b);
-    if (expectedPages.length !== sortedAssignments.length || expectedPages.some((page, pageIndex) => page !== sortedAssignments[pageIndex])) {
-      return { error: `KEY 3 bỏ sót hoặc gán thừa trang trong hồ sơ ${index + 1}.` };
-    }
+    const expectedPages = Array.from(
+  { length: endPage - startPage + 1 },
+  (_, offset) => startPage + offset
+);
 
-    for (const page of localAssignments) {
-      if (allAssigned.has(page)) return { error: `Trang PDF ${page} được gán cho nhiều vùng.` };
-      allAssigned.add(page);
-    }
+const expectedSet = new Set(expectedPages);
+const assignmentCounts = new Map<number, number>();
+
+for (const page of localAssignments) {
+  assignmentCounts.set(
+    page,
+    (assignmentCounts.get(page) || 0) + 1
+  );
+}
+
+const missingPages = expectedPages.filter(
+  page => !assignmentCounts.has(page)
+);
+
+const extraPages = [...assignmentCounts.keys()]
+  .filter(page => !expectedSet.has(page))
+  .sort((a, b) => a - b);
+
+const duplicatePages = [...assignmentCounts.entries()]
+  .filter(([, count]) => count > 1)
+  .map(([page]) => page)
+  .sort((a, b) => a - b);
+
+if (
+  missingPages.length > 0 ||
+  extraPages.length > 0 ||
+  duplicatePages.length > 0
+) {
+  return {
+    error:
+      `KEY 3 phân loại sai trang trong hồ sơ ${index + 1}. ` +
+      `Khoảng trang: ${startPage}-${endPage}. ` +
+      `Bỏ sót: [${missingPages.join(", ")}]. ` +
+      `Gán thừa: [${extraPages.join(", ")}]. ` +
+      `Gán trùng: [${duplicatePages.join(", ")}].`
+  };
+}
+
+for (const page of localAssignments) {
+  if (allAssigned.has(page)) {
+    return {
+      error: `Trang PDF ${page} được gán cho nhiều vùng.`
+    };
+  }
+
+  allAssigned.add(page);
+}
 
     patients.push({
       segment_index: segmentIndex,
@@ -227,7 +304,13 @@ QUY TẮC RANH GIỚI BẮT BUỘC:
 5. Không được coi trang LAB/ATTACHMENT là bệnh nhân mới. Không được gộp/tách một hồ sơ chỉ vì số trang hoặc nội dung kết luận.
 6. Những trang đầu PDF trước hồ sơ đầu tiên (bìa, trang trống, tài liệu chung không gắn với bệnh nhân đầu tiên) được đưa vào preamble_pages. Chỉ cho phép preamble_pages là đoạn liên tục bắt đầu từ trang 1.
 7. Mỗi trang từ trang bắt đầu hồ sơ đầu tiên đến trang cuối PDF phải được gán chính xác một lần vào main_exam_pages hoặc excluded_pages của đúng một hồ sơ. Không bỏ sót, không trùng, không gán hai hồ sơ.
-8. Mỗi bệnh nhân có start_page bằng trang MAIN_EXAM đầu tiên của hồ sơ; end_page bằng trang ngay trước start_page của bệnh nhân tiếp theo. Hồ sơ cuối có end_page bằng ${totalPages}.
+8. RANH GIỚI HỒ SƠ KHÔNG ĐƯỢC CHỒNG LẤN:
+- start_page là trang MAIN_EXAM đầu tiên của bệnh nhân.
+- end_page là trang cuối cùng thuộc hồ sơ bệnh nhân hiện tại.
+- Nếu bệnh nhân tiếp theo bắt đầu tại trang N thì bệnh nhân hiện tại bắt buộc kết thúc tại trang N-1.
+- TUYỆT ĐỐI KHÔNG đặt end_page của bệnh nhân hiện tại bằng start_page của bệnh nhân tiếp theo.
+- Ví dụ: hồ sơ A có start_page=1, hồ sơ B có start_page=9 thì hồ sơ A phải có end_page=8.
+- Hồ sơ cuối cùng có end_page bằng ${totalPages}.
 9. main_exam_pages chỉ chứa các trang MAIN_EXAM. excluded_pages chứa tất cả trang LAB/ATTACHMENT trong phạm vi hồ sơ và mỗi phần tử có page cùng type chính xác là LAB hoặc ATTACHMENT.
 10. Không được đưa LAB hoặc ATTACHMENT vào main_exam_pages. Không tự suy đoán khi mơ hồ; đưa số trang vào unknown_pages và status=REVIEW_REQUIRED.
 11. Mỗi hồ sơ phải có từ 1 đến 15 trang MAIN_EXAM. Nếu có hơn 15 trang, vẫn báo đủ trong JSON nhưng status=REVIEW_REQUIRED và giải thích trong error; không tự cắt hồ sơ.
@@ -340,6 +423,7 @@ export async function POST(request: Request) {
     }
 
     const resultText = modelData?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join("").trim();
+    console.log("[KSK KEY3 RAW CLASSIFICATION]", resultText);
     if (!resultText) throw new Error("Gemini KEY 3 không trả về JSON phân loại.");
     let raw: any;
     try {
