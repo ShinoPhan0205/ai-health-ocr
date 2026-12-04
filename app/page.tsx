@@ -328,7 +328,7 @@ export default function OCRPage() {
         const excludedCount = completedClassification.patients.reduce(
           (sum: number, patient: any) => sum + (patient.excluded_pages?.length || 0), 0
         );
-        setStatus(`✅ Đã phân loại xong ${completedClassification.total_pages} trang: ${completedClassification.patients.length} hồ sơ, giữ ${flatPages.length} trang MAIN_EXAM, loại ${excludedCount} trang LAB/ATTACHMENT. Đã render ảnh gốc để M1/M2 đọc.`);
+        setStatus(`✅ Đã phân loại xong ${completedClassification.total_pages} trang: ${completedClassification.patients.length} hồ sơ, giữ ${flatPages.length} trang phiếu khám, loại ${excludedCount} trang xét nghiệm/trang trắng. Đã render ảnh gốc để M1/M2 đọc.`);
       } else {
         setStatus(`✅ Đã xử lý xong ${flatPages.length} trang hồ sơ học sinh (${(uploadTotalMs / 1000).toFixed(1)} giây).`);
       }
@@ -845,10 +845,11 @@ if (decimalFields.has(key.toUpperCase())) {
 
         // Copy đúng A:D và Y:CY sang workbook mới. Cách này loại bỏ hẳn E:X
         // mà không phải splice cột, tránh làm xê dịch merge/range trong file mẫu.
-        const outputSourceColumns: Array<number | null> = [
-  1,
-  null,
-  2, 3, 4, 5,
+        // Giữ A, chèn cột B mới cho SO_KHAM_BENH,
+// lấy B:D của mẫu và lấy Y:CY cho các trường lâm sàng.
+// Bỏ hoàn toàn E:X của mẫu.
+const outputSourceColumns: number[] = [
+  1, 2, 3, 4, 5, 6,
   ...Array.from({ length: 79 }, (_, index) => 25 + index)
 ];
 
@@ -868,27 +869,26 @@ const columnCount = outputSourceColumns.length;
         const wideFieldPattern = /(KET_LUAN|BENH_TAT|BENH_KHAC|TIEU_HOA|HO_HAP|CO_XUONG_KHOP|THAN_KINH|TAM_THAN|DA_LIEU|SAN_PHU_KHOA)/;
 
         outputSourceColumns.forEach((sourceCol, index) => {
-  const outputColumn = worksheet.getColumn(index + 1);
-  const styleSourceCol = sourceCol ?? 2;
-  const sourceColumn = sourceWorksheet.getColumn(styleSourceCol);
+    const outputColumn = worksheet.getColumn(index + 1);
+    const styleSourceCol = sourceCol ?? 2;
+    const sourceColumn = sourceWorksheet.getColumn(styleSourceCol);
 
-  if (sourceColumn.hidden) outputColumn.hidden = sourceColumn.hidden;
-  if (sourceColumn.outlineLevel) outputColumn.outlineLevel = sourceColumn.outlineLevel;
-  if (sourceColumn.style) outputColumn.style = { ...sourceColumn.style };
+    if (sourceColumn.hidden) outputColumn.hidden = sourceColumn.hidden;
+    if (sourceColumn.outlineLevel) outputColumn.outlineLevel = sourceColumn.outlineLevel;
+   if (sourceColumn.style) outputColumn.style = { ...sourceColumn.style };
 
-  const fieldKey = sourceCol === null
+    const fieldKey = sourceCol === null
     ? "SO_KHAM_BENH"
     : String(sourceWorksheet.getRow(2).getCell(sourceCol).value ?? "").trim();
 
-  let width = sourceColumn.width || 12;
+    let width = sourceColumn.width || 12;
 
-  if (index === 0) width = 6;
-  else if (sourceCol === null) width = 20;
-  else if (sourceCol === 5) width = 24;
-  else if (compactFieldPattern.test(fieldKey)) width = 10;
-  else if (mediumFieldPattern.test(fieldKey)) width = 14;
-  else if (wideFieldPattern.test(fieldKey)) width = 25;
-  else if (fieldKey) width = Math.max(13, Math.min(width, 20));
+    if (index === 0) width = 6;
+    else if (sourceCol === null) width = 20;
+    else if (compactFieldPattern.test(fieldKey)) width = 10;
+    else if (mediumFieldPattern.test(fieldKey)) width = 14;
+    else if (wideFieldPattern.test(fieldKey)) width = 25;
+   else if (fieldKey) width = Math.max(13, Math.min(width, 20));
 
   outputColumn.width = width;
 });
@@ -920,24 +920,13 @@ const columnCount = outputSourceColumns.length;
       horizontal: index === 0 ? "center" : (sourceCell.alignment?.horizontal || "center")
     };
   }
-
-  if (sourceCol === null) {
-    if (rowNumber === 1) outputCell.value = "SỐ KHÁM BỆNH";
-    else if (rowNumber === 2) outputCell.value = "SO_KHAM_BENH";
-    else if (rowNumber === 3) outputCell.value = "Số khám bệnh";
-    else outputCell.value = null;
-  } else {
     outputCell.value = rowNumber <= 3 ? sourceCell.value : null;
-  }
 });
         }
 
         // Mẫu có một ô tiêu đề được gộp theo chiều dọc ở CV1:CV2.
         // Sau khi bỏ E:X, cột CV chuyển thành CB; giữ nguyên merge tương ứng.
-        worksheet.mergeCells("CD1:CD2");
-if (worksheet.pageSetup) {
-  worksheet.pageSetup.printArea = `A1:CF${requiredLastRow}`;
-}
+        worksheet.mergeCells("CC1:CC2");
 
         const fieldKeyRow = worksheet.getRow(2);
         reconciledData.forEach((patient, patientIndex) => {
