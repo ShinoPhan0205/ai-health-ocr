@@ -923,11 +923,6 @@ const columnCount = outputSourceColumns.length;
     outputCell.value = rowNumber <= 3 ? sourceCell.value : null;
 });
         }
-
-        // Mẫu có một ô tiêu đề được gộp theo chiều dọc ở CV1:CV2.
-        // Sau khi bỏ E:X, cột CV chuyển thành CB; giữ nguyên merge tương ứng.
-        worksheet.mergeCells("CC1:CC2");
-
         const fieldKeyRow = worksheet.getRow(2);
         reconciledData.forEach((patient, patientIndex) => {
           const outputRow = worksheet.getRow(templateDataStartRow + patientIndex);
