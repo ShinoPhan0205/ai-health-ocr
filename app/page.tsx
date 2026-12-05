@@ -818,229 +818,568 @@ if (decimalFields.has(key.toUpperCase())) {
     return count;
   }, [reconciledData, docType]);
 
-  async function exportToExcel() {
-    if (reconciledData.length === 0 || totalConflicts > 0) return;
+  
+async function exportToExcel() {
+  if (reconciledData.length === 0 || totalConflicts > 0) return;
 
-    try {
-      if (docType === "ADULT_18") {
-        // Dùng chính workbook mẫu để giữ nguyên tiêu đề, hàng hướng dẫn, độ rộng,
-        // màu sắc, viền, căn lề và định dạng ô. Loại đúng E:X (Họ tên -> Loại hình KCB).
-        const templateResponse = await fetch("/templates/form-chuan.xlsx");
-        if (!templateResponse.ok) {
-          throw new Error("Không tải được mẫu Excel. Hãy đặt form-chuan.xlsx tại public/templates/form-chuan.xlsx.");
+  try {
+    if (docType === "ADULT_18") {
+      const templateResponse = await fetch("/templates/form-chuan.xlsx");
+
+      if (!templateResponse.ok) {
+        throw new Error(
+          "Không tải được mẫu Excel. Hãy đặt form-chuan.xlsx tại public/templates/form-chuan.xlsx."
+        );
+      }
+
+      const ExcelJSModule: any = await import("exceljs");
+      const ExcelJS = ExcelJSModule.default || ExcelJSModule;
+
+      const sourceWorkbook = new ExcelJS.Workbook();
+      await sourceWorkbook.xlsx.load(await templateResponse.arrayBuffer());
+
+      const sourceWorksheet =
+        sourceWorkbook.getWorksheet("Trang_tính1") ||
+        sourceWorkbook.worksheets[0];
+
+      if (!sourceWorksheet) {
+        throw new Error("File mẫu không có sheet dữ liệu.");
+      }
+
+      const outputWorkbook = new ExcelJS.Workbook();
+      const worksheet = outputWorkbook.addWorksheet(
+        sourceWorksheet.name || "Trang_tính1"
+      );
+
+      const templateDataStartRow = 4;
+      const requiredLastRow =
+        templateDataStartRow + reconciledData.length - 1;
+
+      // =========================================================
+      // 1. ÁNH XẠ CỘT
+      //
+      // Giữ A:F:
+      // A = TT
+      // B = SO_KHAM_BENH
+      // C = MA_CSKCB
+      // D = MA_GTIN_CSKCB
+      // E = NGAY_VAO
+      // F = HO_TEN
+      //
+      // Loại G:Y (GIOI_TINH -> MA_LOAI_KCB).
+      //
+      // Giữ toàn bộ Z đến cột cuối cùng của mẫu.
+      // Z bắt đầu bằng TSGD_MAC_BENH.
+      // =========================================================
+
+      const lastSourceColumn = sourceWorksheet.columnCount;
+
+      const outputSourceColumns: number[] = [
+        1, 2, 3, 4, 5, 6,
+        ...Array.from(
+          { length: Math.max(0, lastSourceColumn - 25) },
+          (_, index) => 26 + index
+        )
+      ];
+
+      const columnCount = outputSourceColumns.length;
+
+      // Ánh xạ cột nguồn sang cột đầu ra.
+      const sourceToOutputColumn = new Map<number, number>();
+
+      outputSourceColumns.forEach((sourceCol, index) => {
+        sourceToOutputColumn.set(sourceCol, index + 1);
+      });
+
+      // =========================================================
+      // 2. THIẾT LẬP WORKSHEET
+      // =========================================================
+
+      worksheet.properties = {
+        ...sourceWorksheet.properties
+      };
+
+      worksheet.views = sourceWorksheet.views
+        ? JSON.parse(JSON.stringify(sourceWorksheet.views))
+        : [];
+
+      worksheet.pageSetup = {
+        ...sourceWorksheet.pageSetup
+      };
+
+      worksheet.pageMargins = sourceWorksheet.pageMargins
+        ? { ...sourceWorksheet.pageMargins }
+        : undefined;
+
+      worksheet.headerFooter = sourceWorksheet.headerFooter
+        ? { ...sourceWorksheet.headerFooter }
+        : undefined;
+
+      worksheet.state = sourceWorksheet.state;
+
+      const compactFieldPattern =
+        /(PL$|_MA_BENH$|_NOI_THUONG$|_NOI_THAM$|^MACH$|^HUYET_AP$|^CHI_SO_BMI$)/;
+
+      const mediumFieldPattern =
+        /(CHIEU_CAO|CAN_NANG|HAM_TREN|HAM_DUOI|GIOI_TINH|NGAY_SINH)/;
+
+      const wideFieldPattern =
+        /(KET_LUAN|BENH_TAT|BENH_KHAC|TIEU_HOA|HO_HAP|CO_XUONG_KHOP|THAN_KINH|TAM_THAN|DA_LIEU|SAN_PHU_KHOA)/;
+
+      // =========================================================
+      // 3. SAO CHÉP THUỘC TÍNH CỘT
+      // =========================================================
+
+      outputSourceColumns.forEach((sourceCol, index) => {
+        const outputColumn = worksheet.getColumn(index + 1);
+        const sourceColumn = sourceWorksheet.getColumn(sourceCol);
+
+        if (sourceColumn.hidden) {
+          outputColumn.hidden = sourceColumn.hidden;
         }
 
-        const ExcelJSModule: any = await import("exceljs");
-        const ExcelJS = ExcelJSModule.default || ExcelJSModule;
-        const workbook = new ExcelJS.Workbook();
-        await workbook.xlsx.load(await templateResponse.arrayBuffer());
+        if (sourceColumn.outlineLevel) {
+          outputColumn.outlineLevel = sourceColumn.outlineLevel;
+        }
 
-        const sourceWorksheet = workbook.getWorksheet("Trang_tính1") || workbook.worksheets[0];
-        if (!sourceWorksheet) throw new Error("File mẫu không có sheet dữ liệu.");
+        if (sourceColumn.style) {
+          outputColumn.style = {
+            ...sourceColumn.style
+          };
+        }
 
-        const outputWorkbook = new ExcelJS.Workbook();
-        const worksheet = outputWorkbook.addWorksheet(sourceWorksheet.name || "Trang_tính1");
-        const templateDataStartRow = 4; // Hàng 1: tiêu đề, 2: mã trường, 3: hướng dẫn.
-        const requiredLastRow = templateDataStartRow + reconciledData.length - 1;
+        const fieldKey = String(
+          sourceWorksheet.getRow(2).getCell(sourceCol).value ?? ""
+        ).trim();
 
-        // Copy đúng A:D và Y:CY sang workbook mới. Cách này loại bỏ hẳn E:X
-        // mà không phải splice cột, tránh làm xê dịch merge/range trong file mẫu.
-        // Giữ A, chèn cột B mới cho SO_KHAM_BENH,
-// lấy B:D của mẫu và lấy Y:CY cho các trường lâm sàng.
-// Bỏ hoàn toàn E:X của mẫu.
-const outputSourceColumns: number[] = [
-  1, 2, 3, 4, 5, 6,
-  ...Array.from({ length: 80 }, (_, index) => 25 + index)
-];
+        let width = sourceColumn.width || 12;
 
-const columnCount = outputSourceColumns.length;
+        if (index === 0) {
+          width = 6;
+        } else if (compactFieldPattern.test(fieldKey)) {
+          width = 10;
+        } else if (mediumFieldPattern.test(fieldKey)) {
+          width = 14;
+        } else if (wideFieldPattern.test(fieldKey)) {
+          width = 25;
+        } else if (fieldKey) {
+          width = Math.max(13, Math.min(width, 20));
+        }
 
-        worksheet.properties = { ...sourceWorksheet.properties };
-        worksheet.views = sourceWorksheet.views ? JSON.parse(JSON.stringify(sourceWorksheet.views)) : [];
-        worksheet.pageSetup = { ...sourceWorksheet.pageSetup };
-        worksheet.pageMargins = sourceWorksheet.pageMargins ? { ...sourceWorksheet.pageMargins } : undefined;
-        worksheet.headerFooter = sourceWorksheet.headerFooter ? { ...sourceWorksheet.headerFooter } : undefined;
-        worksheet.state = sourceWorksheet.state;
+        outputColumn.width = width;
+      });
 
-        // Giữ các thiết lập cột từ mẫu, sau đó tinh chỉnh độ rộng theo loại dữ liệu.
-        // Các trường lâm sàng dài được mở rộng; trường Có/Không và phân loại gọn hơn.
-        const compactFieldPattern = /(PL$|_MA_BENH$|_NOI_THUONG$|_NOI_THAM$|^MACH$|^HUYET_AP$|^CHI_SO_BMI$)/;
-        const mediumFieldPattern = /(CHIEU_CAO|CAN_NANG|HAM_TREN|HAM_DUOI|GIOI_TINH|NGAY_SINH)/;
-        const wideFieldPattern = /(KET_LUAN|BENH_TAT|BENH_KHAC|TIEU_HOA|HO_HAP|CO_XUONG_KHOP|THAN_KINH|TAM_THAN|DA_LIEU|SAN_PHU_KHOA)/;
+      // =========================================================
+      // 4. SAO CHÉP GIÁ TRỊ VÀ STYLE CÁC Ô
+      // =========================================================
+
+      for (
+        let rowNumber = 1;
+        rowNumber <= requiredLastRow;
+        rowNumber++
+      ) {
+        const sourceRowNumber =
+          rowNumber <= sourceWorksheet.rowCount
+            ? rowNumber
+            : templateDataStartRow;
+
+        const sourceRow = sourceWorksheet.getRow(sourceRowNumber);
+        const outputRow = worksheet.getRow(rowNumber);
+
+        if (sourceRow.height) {
+          outputRow.height = sourceRow.height;
+        }
+
+        outputRow.hidden = sourceRow.hidden;
+        outputRow.outlineLevel = sourceRow.outlineLevel;
 
         outputSourceColumns.forEach((sourceCol, index) => {
-    const outputColumn = worksheet.getColumn(index + 1);
-    const styleSourceCol = sourceCol ?? 2;
-    const sourceColumn = sourceWorksheet.getColumn(styleSourceCol);
+          const outputCell = outputRow.getCell(index + 1);
+          const sourceCell = sourceRow.getCell(sourceCol);
 
-    if (sourceColumn.hidden) outputColumn.hidden = sourceColumn.hidden;
-    if (sourceColumn.outlineLevel) outputColumn.outlineLevel = sourceColumn.outlineLevel;
-   if (sourceColumn.style) outputColumn.style = { ...sourceColumn.style };
+          // Sao chép style độc lập để tránh dùng chung object.
+          outputCell.style = JSON.parse(
+            JSON.stringify(sourceCell.style || {})
+          );
 
-    const fieldKey = sourceCol === null
-    ? "SO_KHAM_BENH"
-    : String(sourceWorksheet.getRow(2).getCell(sourceCol).value ?? "").trim();
+          if (rowNumber <= 3) {
+            outputCell.value = sourceCell.value;
+          } else {
+            outputCell.value = null;
+          }
 
-    let width = sourceColumn.width || 12;
-
-    if (index === 0) width = 6;
-    else if (sourceCol === null) width = 20;
-    else if (compactFieldPattern.test(fieldKey)) width = 10;
-    else if (mediumFieldPattern.test(fieldKey)) width = 14;
-    else if (wideFieldPattern.test(fieldKey)) width = 25;
-   else if (fieldKey) width = Math.max(13, Math.min(width, 20));
-
-  outputColumn.width = width;
-});
-
-        // Sao chép nguyên giá trị + style 3 hàng đầu; các hàng dữ liệu lấy style
-        // của đúng hàng tương ứng trong mẫu (nếu vượt số dòng mẫu thì dùng hàng 4).
-        for (let rowNumber = 1; rowNumber <= requiredLastRow; rowNumber++) {
-          const sourceRowNumber = rowNumber <= sourceWorksheet.rowCount ? rowNumber : templateDataStartRow;
-          const sourceRow = sourceWorksheet.getRow(sourceRowNumber);
-          const outputRow = worksheet.getRow(rowNumber);
-          if (sourceRow.height) outputRow.height = sourceRow.height;
-          outputRow.hidden = sourceRow.hidden;
-          outputRow.outlineLevel = sourceRow.outlineLevel;
-
-          outputSourceColumns.forEach((sourceCol, index) => {
-  const outputCell = outputRow.getCell(index + 1);
-
-  // Cột mới B lấy style của cột B trong mẫu để giữ định dạng tương đồng.
-  const styleSourceCol = sourceCol ?? 2;
-  const sourceCell = sourceRow.getCell(styleSourceCol);
-
-  outputCell.style = JSON.parse(JSON.stringify(sourceCell.style || {}));
-
-  if (rowNumber >= templateDataStartRow) {
-    outputCell.alignment = {
-      ...(outputCell.alignment || {}),
-      vertical: "middle",
-      wrapText: true,
-      horizontal: index === 0 ? "center" : (sourceCell.alignment?.horizontal || "center")
-    };
-  }
-    outputCell.value = rowNumber <= 3 ? sourceCell.value : null;
-});
-        }
-        const fieldKeyRow = worksheet.getRow(2);
-        reconciledData.forEach((patient, patientIndex) => {
-          const outputRow = worksheet.getRow(templateDataStartRow + patientIndex);
-          for (let col = 1; col <= columnCount; col++) {
-            const key = String(fieldKeyRow.getCell(col).value ?? "").trim();
-            if (col === 1) {
-              // Cột TT không có mã trường ở hàng 2; tự đánh số thứ tự.
-              outputRow.getCell(col).value = patientIndex + 1;
-              continue;
-            }
-
-            // Cột Dịch vụ cận lâm sàng trong mẫu không có mã trường ở hàng 2;
-            // trường này được nhập tại danh mục riêng nên để trống ở sheet này.
-            if (!key) {
-              outputRow.getCell(col).value = "";
-              continue;
-            }
-
-            const field = patient[key];
-            const finalValue = field && typeof field === "object" && "final" in field
-              ? field.final
-              : (typeof field === "string" || typeof field === "number" ? field : "");
-            const outputCell = outputRow.getCell(col);
-            outputCell.value = finalValue ?? "";
+          if (rowNumber >= templateDataStartRow) {
             outputCell.alignment = {
               ...(outputCell.alignment || {}),
               vertical: "middle",
               wrapText: true,
-              horizontal: col === 1 ? "center" : (outputCell.alignment?.horizontal || "center")
+              horizontal:
+                index === 0
+                  ? "center"
+                  : sourceCell.alignment?.horizontal || "center"
             };
           }
+        });
+      }
 
-          // Tính chiều cao dựa trên số dòng có thể hiển thị trong từng ô.
-          let estimatedLines = 1;
-          for (let col = 1; col <= columnCount; col++) {
-            const cell = outputRow.getCell(col);
-            const value = cell.value;
-            const textValue = value == null ? "" : (typeof value === "object" && "text" in value ? String((value as any).text) : String(value));
-            if (!textValue) continue;
-            const width = worksheet.getColumn(col).width || 12;
-            const charsPerLine = Math.max(5, Math.floor(width * 1.15));
-            const explicitLines = textValue.split(/\r?\n/).reduce((sum, part) => sum + Math.max(1, Math.ceil(part.length / charsPerLine)), 0);
-            estimatedLines = Math.max(estimatedLines, explicitLines);
+      // =========================================================
+      // 5. SAO CHÉP MERGE AN TOÀN
+      //
+      // Chỉ sao chép merge ngang ở hàng 1 nếu toàn bộ vùng merge
+      // nằm trong các cột được giữ và các cột đầu ra liên tục.
+      //
+      // Không sao chép merge dọc qua hàng 2 vì hàng 2 chứa
+      // mã trường dùng để ánh xạ dữ liệu.
+      // =========================================================
+
+      const sourceMerges: string[] =
+        (sourceWorksheet.model?.merges || []) as string[];
+
+      for (const mergeRange of sourceMerges) {
+        try {
+          const decoded = sourceWorksheet.getCell(mergeRange.split(":")[0]);
+
+          const match = mergeRange.match(
+            /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i
+          );
+
+          if (!match) continue;
+
+          const startCell = sourceWorksheet.getCell(`${match[1]}${match[2]}`);
+          const endCell = sourceWorksheet.getCell(`${match[3]}${match[4]}`);
+
+          const startRow = startCell.row;
+          const endRow = endCell.row;
+          const startCol = startCell.col;
+          const endCol = endCell.col;
+
+          // Chỉ giữ merge ngang tại hàng tiêu đề đầu tiên.
+          if (startRow !== 1 || endRow !== 1) continue;
+
+          const mappedColumns: number[] = [];
+
+          let canKeepMerge = true;
+
+          for (let col = startCol; col <= endCol; col++) {
+            const mappedCol = sourceToOutputColumn.get(col);
+
+            if (!mappedCol) {
+              canKeepMerge = false;
+              break;
+            }
+
+            mappedColumns.push(mappedCol);
           }
-          outputRow.height = Math.min(90, Math.max(30, estimatedLines * 15 + 6));
-        });
 
-        // In ngang, co vừa chiều rộng trang và cho phép nhiều trang theo chiều dọc.
-        worksheet.pageSetup = {
-          ...(worksheet.pageSetup || {}),
-          orientation: "landscape",
-          fitToPage: true,
-          fitToWidth: 1,
-          fitToHeight: 0,
-          paperSize: worksheet.pageSetup?.paperSize || 8
-        };
-        worksheet.pageSetup.printArea = `A1:${worksheet.getColumn(columnCount).letter}${requiredLastRow}`;
-        worksheet.pageSetup.printTitlesRow = "1:3";
+          if (!canKeepMerge || mappedColumns.length < 2) continue;
 
-        const output = await outputWorkbook.xlsx.writeBuffer();
-        const blob = new Blob([new Uint8Array(output as any)], {
+          const isContinuous = mappedColumns.every(
+            (col, index) =>
+              index === 0 || col === mappedColumns[index - 1] + 1
+          );
+
+          if (!isContinuous) continue;
+
+          const outputStart = worksheet.getCell(1, mappedColumns[0]).address;
+          const outputEnd = worksheet.getCell(
+            1,
+            mappedColumns[mappedColumns.length - 1]
+          ).address;
+
+          worksheet.mergeCells(`${outputStart}:${outputEnd}`);
+        } catch (mergeError) {
+          console.warn(
+            "[Excel] Bỏ qua vùng merge không tương thích:",
+            mergeRange,
+            mergeError
+          );
+        }
+      }
+
+      // =========================================================
+      // 6. KIỂM TRA VÀ LẬP ÁNH XẠ THEO MÃ TRƯỜNG
+      //
+      // Không gắn cứng từng trường lâm sàng.
+      // Mỗi cột được xác định bằng mã ở hàng 2 của mẫu.
+      // =========================================================
+
+      const fieldKeyRow = worksheet.getRow(2);
+
+      const outputFieldColumns = new Map<string, number>();
+
+      for (let col = 1; col <= columnCount; col++) {
+        const key = String(
+          fieldKeyRow.getCell(col).value ?? ""
+        ).trim();
+
+        if (!key) continue;
+
+        if (outputFieldColumns.has(key)) {
+          throw new Error(
+            `Mẫu Excel có mã trường bị trùng: ${key}`
+          );
+        }
+
+        outputFieldColumns.set(key, col);
+      }
+
+      // Lấy danh sách mã trường từ nguồn và kiểm tra các trường
+      // được giữ lại phải còn nguyên sau khi chuyển cột.
+      const requiredKeys: string[] = [];
+
+      for (const sourceCol of outputSourceColumns) {
+        const key = String(
+          sourceWorksheet.getRow(2).getCell(sourceCol).value ?? ""
+        ).trim();
+
+        if (key) requiredKeys.push(key);
+      }
+
+      const missingKeys = requiredKeys.filter(
+        key => !outputFieldColumns.has(key)
+      );
+
+      if (missingKeys.length > 0) {
+        throw new Error(
+          `Không thể xuất Excel vì thiếu mã trường: ${missingKeys.join(", ")}`
+        );
+      }
+
+      // =========================================================
+      // 7. GHI DỮ LIỆU BỆNH NHÂN
+      // =========================================================
+
+      reconciledData.forEach((patient, patientIndex) => {
+        const outputRow = worksheet.getRow(
+          templateDataStartRow + patientIndex
+        );
+
+        for (let col = 1; col <= columnCount; col++) {
+          const key = String(
+            fieldKeyRow.getCell(col).value ?? ""
+          ).trim();
+
+          if (col === 1) {
+            outputRow.getCell(col).value = patientIndex + 1;
+            continue;
+          }
+
+          // Cột không có mã trường, ví dụ Dịch vụ cận lâm sàng,
+          // được giữ nguyên trong mẫu nhưng không tự gán dữ liệu.
+          if (!key) {
+            outputRow.getCell(col).value = "";
+            continue;
+          }
+
+          const field = patient?.[key];
+
+          const finalValue =
+            field &&
+            typeof field === "object" &&
+            "final" in field
+              ? field.final
+              : typeof field === "string" ||
+                  typeof field === "number"
+                ? field
+                : "";
+
+          const outputCell = outputRow.getCell(col);
+
+          outputCell.value = finalValue ?? "";
+
+          outputCell.alignment = {
+            ...(outputCell.alignment || {}),
+            vertical: "middle",
+            wrapText: true,
+            horizontal:
+              outputCell.alignment?.horizontal || "center"
+          };
+        }
+
+        // Tính chiều cao hàng theo nội dung thực tế.
+        let estimatedLines = 1;
+
+        for (let col = 1; col <= columnCount; col++) {
+          const cell = outputRow.getCell(col);
+          const value = cell.value;
+
+          const textValue =
+            value == null
+              ? ""
+              : typeof value === "object" && "text" in value
+                ? String((value as any).text)
+                : String(value);
+
+          if (!textValue) continue;
+
+          const width = worksheet.getColumn(col).width || 12;
+          const charsPerLine = Math.max(
+            5,
+            Math.floor(width * 1.15)
+          );
+
+          const explicitLines = textValue
+            .split(/\r?\n/)
+            .reduce(
+              (sum, part) =>
+                sum +
+                Math.max(1, Math.ceil(part.length / charsPerLine)),
+              0
+            );
+
+          estimatedLines = Math.max(
+            estimatedLines,
+            explicitLines
+          );
+        }
+
+        outputRow.height = Math.min(
+          90,
+          Math.max(30, estimatedLines * 15 + 6)
+        );
+      });
+
+      // =========================================================
+      // 8. THIẾT LẬP IN
+      // =========================================================
+
+      worksheet.pageSetup = {
+        ...(worksheet.pageSetup || {}),
+        orientation: "landscape",
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+        paperSize: worksheet.pageSetup?.paperSize || 8
+      };
+
+      worksheet.pageSetup.printArea =
+        `A1:${worksheet.getColumn(columnCount).letter}${requiredLastRow}`;
+
+      worksheet.pageSetup.printTitlesRow = "1:3";
+
+      // =========================================================
+      // 9. XUẤT FILE VÀ ĐẶT TÊN
+      // =========================================================
+
+      const output = await outputWorkbook.xlsx.writeBuffer();
+
+      const blob = new Blob(
+        [new Uint8Array(output as any)],
+        {
           type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        // Tên cơ sở được AI trích xuất từ trường in sẵn NOI_LAM_VIEC_HOC_TAP.
-        // Dùng final trước, sau đó mới fallback sang kết quả M1/M2.
-        const getFieldText = (key: string) => {
-          const value = reconciledData
-            .map(patient => patient?.[key])
-            .map(field => field && typeof field === "object" ? (field.final || field.m1 || field.m2) : field)
-            .find(value => typeof value === "string" && value.trim());
-          return String(value || "").trim();
-        };
-        const normalizeFilePart = (value: string) => value
-          .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+        }
+      );
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+
+      link.href = url;
+
+      const getFieldText = (key: string) => {
+        const value = reconciledData
+          .map(patient => patient?.[key])
+          .map(field =>
+            field && typeof field === "object"
+              ? field.final || field.m1 || field.m2
+              : field
+          )
+          .find(
+            value =>
+              typeof value === "string" && value.trim()
+          );
+
+        return String(value || "").trim();
+      };
+
+      const normalizeFilePart = (value: string) =>
+        value
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
           .replace(/đ/gi, "d")
           .replace(/[<>:"/\\|?*\x00-\x1F]/g, " ")
           .replace(/[^a-zA-Z0-9._ -]/g, " ")
           .replace(/[\s._-]+/g, "_")
           .replace(/^_+|_+$/g, "")
           .slice(0, 70);
-        const workplace = normalizeFilePart(getFieldText("NOI_LAM_VIEC_HOC_TAP"));
-        const dateParts = new Intl.DateTimeFormat("en-CA", {
-          timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit"
-        }).formatToParts(new Date());
-        const datePart = (type: string) => dateParts.find(part => part.type === type)?.value || "00";
-        const exportDate = `${datePart("year")}-${datePart("month")}-${datePart("day")}`;
-        const fileBaseName = workplace || "Ho_so_kham_suc_khoe";
-        link.download = `${fileBaseName}_${exportDate}.xlsx`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        URL.revokeObjectURL(url);
-        setStatus(`✅ Đã xuất ${reconciledData.length} hồ sơ. Excel đã căn chỉnh độ rộng cột, tự xuống dòng và đặt tên theo nơi học tập/làm việc (nếu nhận diện được).`);
-        return;
-      }
 
-      // Giữ nguyên cách xuất cũ cho loại hồ sơ học sinh, không áp mẫu người lớn.
-      const exportArr = reconciledData.map(p => {
-        const row: any = {};
-        Object.keys(p || {}).forEach(k => {
-          if (k !== "_id" && k !== "patientImages" && k !== "_groupingWarning") {
-            row[k] = p[k]?.final || "";
-          }
-        });
-        return row;
-      });
-      const ws = XLSX.utils.json_to_sheet(exportArr);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "KhamSucKhoe");
-      XLSX.writeFile(wb, "Data_KhamSucKhoe.xlsx");
-    } catch (error: any) {
-      console.error("Lỗi xuất Excel:", error);
-      setStatus(`❌ Không thể xuất Excel: ${error?.message || "Lỗi không xác định"}`);
+      const workplace = normalizeFilePart(
+        getFieldText("NOI_LAM_VIEC_HOC_TAP")
+      );
+
+      const dateParts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+      }).formatToParts(new Date());
+
+      const datePart = (type: string) =>
+        dateParts.find(part => part.type === type)?.value || "00";
+
+      const exportDate =
+        `${datePart("year")}-${datePart("month")}-${datePart("day")}`;
+
+      const fileBaseName =
+        workplace || "Ho_so_kham_suc_khoe";
+
+      link.download = `${fileBaseName}_${exportDate}.xlsx`;
+
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      URL.revokeObjectURL(url);
+
+      setStatus(
+        `✅ Đã xuất ${reconciledData.length} hồ sơ. Excel đã loại các cột hành chính G:Y, giữ họ tên và toàn bộ trường từ Z đến cột cuối của mẫu.`
+      );
+
+      return;
     }
+
+    // =========================================================
+    // GIỮ NGUYÊN LOGIC XUẤT HỒ SƠ HỌC SINH
+    // =========================================================
+
+    const exportArr = reconciledData.map(p => {
+      const row: any = {};
+
+      Object.keys(p || {}).forEach(k => {
+        if (
+          k !== "_id" &&
+          k !== "patientImages" &&
+          k !== "_groupingWarning"
+        ) {
+          row[k] = p[k]?.final || "";
+        }
+      });
+
+      return row;
+    });
+
+    const ws = XLSX.utils.json_to_sheet(exportArr);
+    const wb = XLSX.utils.book_new();
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      ws,
+      "KhamSucKhoe"
+    );
+
+    XLSX.writeFile(
+      wb,
+      "Data_KhamSucKhoe.xlsx"
+    );
+  } catch (error: any) {
+    console.error("Lỗi xuất Excel:", error);
+
+    setStatus(
+      `❌ Không thể xuất Excel: ${
+        error?.message || "Lỗi không xác định"
+      }`
+    );
   }
+}
 
   const isWorkspaceReady = reconciledData.length > 0;
   const currentPatientData = isWorkspaceReady ? reconciledData[patientIndex] : null;
