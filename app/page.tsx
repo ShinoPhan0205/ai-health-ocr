@@ -850,7 +850,7 @@ if (decimalFields.has(key.toUpperCase())) {
 // Bỏ hoàn toàn E:X của mẫu.
 const outputSourceColumns: number[] = [
   1, 2, 3, 4, 5, 6,
-  ...Array.from({ length: 79 }, (_, index) => 25 + index)
+  ...Array.from({ length: 80 }, (_, index) => 25 + index)
 ];
 
 const columnCount = outputSourceColumns.length;
