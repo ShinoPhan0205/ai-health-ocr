@@ -45,6 +45,89 @@ export interface ValidPage {
   hasRedStamp?: boolean;
 }
 
+export type DetectedDocumentType = "ADULT_18" | "STUDENT" | "UNKNOWN";
+
+function detectDocumentTypeFromText(text: string): DetectedDocumentType {
+  const normalized = normalizeOcrText(text);
+  const words = new Set(normalized.split(/\s+/).filter(Boolean));
+  const titleWords = ["GIAY", "KHAM", "SUC", "KHOE"].filter(word => words.has(word)).length;
+  if (titleWords < 3 || !words.has("18")) return "UNKNOWN";
+
+  // Biểu mẫu học sinh: người từ đủ 06 tuổi đến dưới 18 tuổi.
+  // Từ DUOI + 18 là dấu hiệu phân biệt quan trọng với biểu mẫu người lớn.
+  const hasStudentRange = words.has("DUOI") && words.has("18") &&
+    (words.has("06") || words.has("6") || words.has("O6") || words.has("DEN") || words.has("TUOI"));
+  const hasAdultRange = !words.has("DUOI") &&
+    ((words.has("TRO") && words.has("LEN")) ||
+     (words.has("TU") && words.has("DU") && words.has("18") &&
+      !words.has("06") && !words.has("6") && !words.has("O6") && !words.has("DEN")));
+
+  if (hasStudentRange && !hasAdultRange) return "STUDENT";
+  if (hasAdultRange && !hasStudentRange) return "ADULT_18";
+  return "UNKNOWN";
+}
+
+/**
+ * Tự nhận diện loại PDF từ tiêu đề biểu mẫu ở đầu tài liệu.
+ * Chỉ OCR tối đa 5 trang đầu để tránh quét toàn bộ PDF hai lần.
+ * Nếu không có dấu hiệu đủ chắc chắn, trả UNKNOWN để giao diện yêu cầu xác nhận.
+ */
+export async function detectPdfDocumentType(
+  file: File,
+  onProgress?: (processedPages: number, totalPages: number) => void
+): Promise<{ docType: DetectedDocumentType; evidencePage: number | null }> {
+  const loadingTask = pdfjsLib.getDocument({ data: await file.arrayBuffer() });
+  const pdf = await loadingTask.promise;
+  let worker: any = null;
+  const canvas = document.createElement("canvas");
+
+  try {
+    const { createWorker } = await import("tesseract.js");
+    worker = await createWorker("vie");
+    await worker.setParameters({ tessedit_pageseg_mode: "6" });
+    const context = canvas.getContext("2d", { willReadFrequently: false });
+    if (!context) throw new Error("Không thể khởi tạo canvas nhận diện loại PDF.");
+
+    const pagesToCheck = Math.min(5, pdf.numPages);
+    for (let pageNumber = 1; pageNumber <= pagesToCheck; pageNumber++) {
+      const page = await pdf.getPage(pageNumber);
+      try {
+        const viewport = page.getViewport({ scale: 1.35 });
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height * 0.42);
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({
+          canvasContext: context,
+          viewport,
+          transform: [1, 0, 0, 1, 0, 0]
+        } as any).promise;
+        // OCR vùng tiêu đề phía trên; không OCR nội dung khám hay thông tin cá nhân.
+        const result = await worker.recognize(canvas);
+        const text = result?.data?.text || "";
+        const detected = detectDocumentTypeFromText(text);
+        console.info("[KSK Document Type Detection]", {
+          page: pageNumber,
+          detected,
+          titleWordCount: ["GIAY", "KHAM", "SUC", "KHOE"].filter(word =>
+            new Set(normalizeOcrText(text).split(/\s+/)).has(word)
+          ).length
+        });
+        if (onProgress) onProgress(pageNumber, pagesToCheck);
+        if (detected !== "UNKNOWN") return { docType: detected, evidencePage: pageNumber };
+      } finally {
+        page.cleanup();
+      }
+    }
+    return { docType: "UNKNOWN", evidencePage: null };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    if (worker) await worker.terminate().catch(() => undefined);
+    await loadingTask.destroy();
+  }
+}
+
 function hasVisibleContent(
   context: CanvasRenderingContext2D,
   width: number,

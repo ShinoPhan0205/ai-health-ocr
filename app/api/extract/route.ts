@@ -24,6 +24,9 @@ export async function POST(req: Request) {
     if (docType !== "ADULT_18" && docType !== "STUDENT") {
       return NextResponse.json({ error: "docType không được hỗ trợ." }, { status: 400 });
     }
+    if (docType === "STUDENT" && (!Array.isArray(patientRanges) || patientRanges.length === 0)) {
+      return NextResponse.json({ error: "Hồ sơ học sinh bắt buộc phải có ranh giới MAIN_EXAM do KEY 3 phân loại." }, { status: 400 });
+    }
     if (patientRanges !== undefined) {
       if (!Array.isArray(patientRanges) || patientRanges.length === 0) {
         return NextResponse.json({ error: "patientRanges không hợp lệ." }, { status: 400 });
@@ -66,58 +69,70 @@ export async function POST(req: Request) {
     let responseSchema: any = null;
 
     if (docType === "STUDENT") {
-      prompt = `Bạn là chuyên gia bóc tách hồ sơ y tế học sinh từ ảnh scan.
-NHIỆM VỤ: xác định hồ sơ của từng học sinh trong đúng lô ảnh được cung cấp và trích xuất thông tin.
-QUY TẮC PHÂN NHÓM BẮT BUỘC:
-1. page_start và page_end là chỉ số ảnh trong lô hiện tại, bắt đầu từ 0; không dùng số trang in trên biểu mẫu.
-2. Mỗi hồ sơ phải có khoảng trang liên tục nhỏ nhất thực sự thuộc về học sinh đó.
-3. Không coi mỗi loại biểu mẫu/phiếu khám là một học sinh mới. Nhiều phiếu khác nhau có thể thuộc cùng một học sinh.
-4. Chỉ gộp các trang khi có bằng chứng chúng thuộc cùng học sinh (mã định danh/CCCD, họ tên kết hợp ngày sinh, hoặc thông tin cá nhân nhất quán rõ ràng).
-5. Không gộp hai học sinh chỉ vì trùng họ tên. Nếu không đọc được danh tính hoặc không chắc trang thuộc ai, không tự suy đoán danh tính; vẫn tạo hồ sơ riêng cho phần trang có thể xác định và để fullName rỗng nếu không đọc được.
-6. Không tạo hai hồ sơ trùng nhau cho cùng một học sinh trong cùng lô. Không để các khoảng trang của hai học sinh khác nhau chồng lấn.
-7. Không bỏ qua trang có dữ liệu. Trang trắng/không liên quan có thể bỏ qua.
-8. Nếu một học sinh xuất hiện ở phần đầu và cuối lô nhưng giữa chúng có trang của người khác, không kéo dài khoảng trang qua người khác.
-Nếu thông tin không có/không đọc được, dùng chuỗi rỗng. Chỉ trả về JSON theo schema.`;
+      prompt = `Bạn là chuyên gia trích xuất dữ liệu hồ sơ khám sức khỏe HỌC SINH từ ảnh scan.
+RANH GIỚI TỪNG HỒ SƠ ĐÃ ĐƯỢC KEY 3 PHÂN LOẠI TRÊN TOÀN BỘ PDF. KHÔNG ĐƯỢC TỰ CHIA LẠI, GỘP, TÁCH, ĐỔI THỨ TỰ HOẶC SUY ĐOÁN RANH GIỚI.
+Các khoảng trang chính xác theo chỉ số ảnh trong request, bắt đầu từ 0:
+${JSON.stringify(patientRanges)}
+
+QUY TẮC BẮT BUỘC:
+1. Trả về đúng một object cho MỖI segment_index được cung cấp, theo đúng thứ tự. Sao chép nguyên segment_index, page_start và page_end.
+2. Mỗi hồ sơ bắt đầu bằng trang đầu của biểu mẫu “Giấy khám sức khỏe và khám sức khỏe định kỳ dùng cho người từ đủ 06 tuổi đến dưới 18 tuổi”. Các trang tiếp theo trong cùng biểu mẫu thuộc cùng học sinh cho đến khi kết thúc phiếu khám chính.
+3. KEY 3 đã loại toàn bộ phiếu xét nghiệm và phụ lục; chỉ đọc các trang MAIN_EXAM được cung cấp. Không lấy thông tin từ phụ lục hoặc hồ sơ khác.
+4. Hai model đọc độc lập cùng ảnh gốc. Không sao chép, suy đoán hoặc giả định kết quả của model còn lại.
+5. Đọc tất cả các trang của hồ sơ. Giữ nguyên thông tin viết tay, dấu tick, ô được đánh dấu, chữ viết tắt, dấu mộc và kết luận. Không bỏ trống trường nếu ảnh có nội dung đọc được.
+6. Nếu trường thực sự không có thông tin hoặc không thể đọc chắc chắn, trả chuỗi rỗng. Không tự tính tuổi, BMI, không suy ra giới tính, nhóm máu hoặc địa chỉ từ thông tin khác. Không tự điền mặc định.
+7. Số định danh, điện thoại, mã cơ sở giáo dục phải là chuỗi để giữ số 0 ở đầu. Ngày tháng dùng DD/MM/YYYY nếu đọc được.
+8. Với câu hỏi Có/Không, đọc dấu đánh dấu thực tế; không tự coi ô trống là Có. Nếu không xác định được dấu, để trống.
+9. KẾT LUẬN CHUNG phải chép đúng nội dung mục “Tình trạng sức khỏe; mắc các bệnh, tật (nếu có)”/“Kết luận chung” trên phiếu. Không thay thế bằng chẩn đoán tự suy luận.
+10. Nếu phiếu xác nhận có tiền sử bệnh tật, ghi đúng “Có tiền sử bệnh tật” vào MEDICAL_HISTORY_NOTE; không ghi chi tiết bệnh. Nếu không có xác nhận thì để trống. Nội dung chuyển cơ sở khám chữa bệnh chỉ ghi khi có chỉ định rõ trên phiếu.
+11. Phân biệt đúng chuyên khoa: bệnh khác về mắt; bệnh khác Tai-Mũi-Họng; hàm trên; hàm dưới; bệnh khác Răng-Hàm-Mặt. Không đưa ghi chú răng vào trường mắt.
+12. Không trả về trường facilityName/examinationDate hoặc các trường ngoài schema.
+Chỉ trả về JSON theo schema.`;
 
       responseSchema = {
         type: "ARRAY",
-        description: "Danh sách hồ sơ học sinh",
+        description: "Mỗi phần tử là dữ liệu của đúng một hồ sơ học sinh đã được KEY 3 xác định ranh giới",
         items: {
           type: "OBJECT",
           properties: {
-            page_start: { type: "INTEGER", description: "Trang bắt đầu của học sinh này (tính từ 0)" },
-            page_end: { type: "INTEGER", description: "Trang kết thúc của học sinh này (tính từ 0)" },
-            fullName: { type: "STRING", description: "Họ và tên" },
-            SO_KHAM_BENH: {
-    type: "STRING",
-    description: "Số khám bệnh/số hồ sơ khám sức khỏe được in hoặc ghi trên biểu mẫu của học sinh. Giữ nguyên số và các ký tự đọc được; không tự tạo số."
-  },
-            dateOfBirth: { type: "STRING", description: "Ngày tháng năm sinh" },
-            age: { type: "INTEGER", description: "Tuổi" },
-            idNumber: { type: "STRING", description: "Số định danh / CCCD" },
-            idIssueDate: { type: "STRING", description: "Ngày cấp" },
-            idIssuePlace: { type: "STRING", description: "Nơi cấp" },
-            phone: { type: "STRING", description: "Điện thoại" },
-            addressDetail: { type: "STRING", description: "Số nhà/thôn/xóm/Địa chỉ" },
-            schoolCode: { type: "STRING", description: "Mã cơ sở giáo dục" },
-            facilityName: { type: "STRING", description: "Cơ sở kiểm tra sức khoẻ" },
-            examinationDate: { type: "STRING", description: "Ngày khám" },
-            height: { type: "NUMBER", description: "Chiều cao (cm)" },
-            weight: { type: "NUMBER", description: "Cân nặng (kg)" },
-            bmi: { type: "STRING", description: "Chỉ số BMI" },
-            pulse: { type: "INTEGER", description: "Mạch" },
-            bloodPressure: { type: "STRING", description: "Huyết áp" },
-            eyeOtherDiseases: { type: "STRING", description: "Khám Mắt - Bệnh khác" },
-            entOtherDiseases: { type: "STRING", description: "Khám Tai Mũi Họng - Bệnh khác" },
-            upperJawExamination: { type: "STRING", description: "RHM - Hàm trên" },
-            lowerJawExamination: { type: "STRING", description: "RHM - Hàm dưới" },
-            dentalOtherDiseases: { type: "STRING", description: "RHM - Bệnh khác" },
-            prolongedSadnessAnxietyInsomniaNote: { type: "STRING", description: "Sự buồn bã, lo âu kéo dài, mất ngủ" },
-            abnormalBehaviorSelfHarmRiskNote: { type: "STRING", description: "Hành vi bất thường, tự hủy hoại bản thân" },
-            healthIssuesNote: { type: "STRING", description: "Kết luận - Các vấn đề sức khỏe" },
-            referToFacilityDetail: { type: "STRING", description: "Chuyển tuyến cơ sở KBCB" }
+            segment_index: { type: "INTEGER" },
+            page_start: { type: "INTEGER" },
+            page_end: { type: "INTEGER" },
+            idNumber: { type: "STRING" },
+            fullName: { type: "STRING" },
+            gender: { type: "STRING" },
+            dateOfBirth: { type: "STRING" },
+            age: { type: "STRING" },
+            ethnicity: { type: "STRING" },
+            idIssueDate: { type: "STRING" },
+            idIssuePlace: { type: "STRING" },
+            phone: { type: "STRING" },
+            province: { type: "STRING" },
+            ward: { type: "STRING" },
+            addressDetail: { type: "STRING" },
+            bloodGroup: { type: "STRING" },
+            schoolCode: { type: "STRING" },
+            height: { type: "STRING" },
+            weight: { type: "STRING" },
+            bmi: { type: "STRING" },
+            pulse: { type: "STRING" },
+            bloodPressure: { type: "STRING" },
+            visionRightWithoutGlasses: { type: "STRING" },
+            visionLeftWithoutGlasses: { type: "STRING" },
+            visionRightWithGlasses: { type: "STRING" },
+            visionLeftWithGlasses: { type: "STRING" },
+            eyeOtherDiseases: { type: "STRING" },
+            entOtherDiseases: { type: "STRING" },
+            upperJawExamination: { type: "STRING" },
+            lowerJawExamination: { type: "STRING" },
+            dentalOtherDiseases: { type: "STRING" },
+            prolongedSadnessAnxietyInsomniaNote: { type: "STRING" },
+            abnormalBehaviorSelfHarmRiskNote: { type: "STRING" },
+            KET_LUAN_CHUNG: { type: "STRING" },
+            MEDICAL_HISTORY_NOTE: { type: "STRING" },
+            referToFacilityDetail: { type: "STRING" }
           },
-          required: ["page_start", "page_end", "fullName"]
+          required: ["segment_index", "page_start", "page_end", "fullName"]
         }
       };
     } else {
@@ -163,9 +178,7 @@ YÊU CẦU TRÍCH XUẤT VÀ ĐỌC KHÁM LÂM SÀNG:
 - Không mặc định mọi nét gạch chéo đều mang ý nghĩa bình thường. Chỉ áp dụng khi có đủ bằng chứng về hình dạng nét bút, phạm vi đánh dấu và dấu hiệu xác nhận BT.
 
 - Nếu không xác định chắc chắn nét gạch áp dụng cho dòng nào, không tự suy diễn. Để trống thông tin chưa xác định để người dùng kiểm tra.
-Chỉ trả về JSON theo schema, không kèm giải thích.
-17. ĐỌC SỐ KHÁM BỆNH (SO_KHAM_BENH): tìm số khám bệnh/số hồ sơ khám sức khỏe trên biểu mẫu của đúng bệnh nhân. Giữ nguyên chính xác các chữ số, bao gồm số 0 ở đầu nếu có. Không nhầm với mã cơ sở khám chữa bệnh, CCCD, số điện thoại hoặc số trang PDF. Nếu không có hoặc không đọc rõ thì trả về chuỗi rỗng.`
-
+Chỉ trả về JSON theo schema, không kèm giải thích.`
         : `Bạn là chuyên gia đọc hồ sơ khám sức khỏe người lớn từ ảnh scan.
 NHIỆM VỤ: đọc các ảnh trong lô và nhóm các trang thuộc cùng một bệnh nhân, sau đó trích xuất thông tin.
 QUY TẮC: page_start/page_end là chỉ số ảnh trong lô từ 0; không dùng số trang in trên biểu mẫu; không gộp chỉ vì trùng họ tên; không bịa dữ liệu; trả về JSON đúng schema.`;
@@ -180,10 +193,6 @@ QUY TẮC: page_start/page_end là chỉ số ảnh trong lô từ 0; không dù
             segment_index: { type: "INTEGER", description: "Mã segment KEY 3 cung cấp; phải giữ nguyên" },
             page_start: { type: "INTEGER", description: "Trang bắt đầu (tính từ 0)" },
             page_end: { type: "INTEGER", description: "Trang kết thúc (tính từ 0)" },
-              SO_KHAM_BENH: {
-    type: "STRING",
-    description: "Số khám bệnh/số hồ sơ khám sức khỏe được in hoặc ghi trên biểu mẫu của học sinh. Giữ nguyên số và các ký tự đọc được; không tự tạo số."
-  },
             MA_CSKCB: { type: "STRING", description: "Mã cơ sở khám bệnh, chữa bệnh gồm 05 ký tự nếu có trên hồ sơ" },
             MA_GTIN_CSKCB: { type: "STRING", description: "Mã cơ sở khám bệnh, chữa bệnh theo chuẩn GLN gồm 13 ký tự nếu có trên hồ sơ" },
             NGAY_VAO: { type: "STRING", description: "Ngày khám sức khỏe, định dạng DD/MM/YYYY nếu đọc được" },
@@ -374,7 +383,7 @@ console.log(
 );
     // Kiểm tra và giới hạn khoảng trang theo đúng kích thước lô.
     const validatedPatients = rawPatients.flatMap((patient: any) => {
-      if (docType === "ADULT_18" && Array.isArray(patientRanges)) {
+      if (Array.isArray(patientRanges)) {
         const segmentIndex = Number(patient?.segment_index);
         const trustedRange = patientRanges.find((range: any) => Number(range.segment_index) === segmentIndex);
         if (!trustedRange) return [];
@@ -404,6 +413,31 @@ console.log(
 
     // 4. CHUẨN HÓA DỮ LIỆU CHO ADULT_18
     const normalizationStartedAt = Date.now();
+    if (docType === "STUDENT") {
+      const studentFields = [
+        "idNumber", "fullName", "gender", "dateOfBirth", "age", "ethnicity",
+        "idIssueDate", "idIssuePlace", "phone", "province", "ward", "addressDetail",
+        "bloodGroup", "schoolCode", "height", "weight", "bmi", "pulse", "bloodPressure",
+        "visionRightWithoutGlasses", "visionLeftWithoutGlasses",
+        "visionRightWithGlasses", "visionLeftWithGlasses", "eyeOtherDiseases",
+        "entOtherDiseases", "upperJawExamination", "lowerJawExamination",
+        "dentalOtherDiseases", "prolongedSadnessAnxietyInsomniaNote",
+        "abnormalBehaviorSelfHarmRiskNote", "KET_LUAN_CHUNG",
+        "MEDICAL_HISTORY_NOTE", "referToFacilityDetail"
+      ];
+      cleanedPatients = validatedPatients.map((patient: any) => {
+        const normalized: any = {
+          segment_index: patient.segment_index,
+          page_start: patient.page_start,
+          page_end: patient.page_end
+        };
+        for (const key of studentFields) {
+          normalized[key] = String(patient?.[key] ?? "").trim();
+        }
+        return normalized;
+      });
+    }
+
     if (docType === "ADULT_18") {
       const normalizeForRules = (value: any) => String(value ?? "")
         .normalize("NFD")
