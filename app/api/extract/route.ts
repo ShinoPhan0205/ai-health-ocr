@@ -295,10 +295,10 @@ QUY TẮC: page_start/page_end là chỉ số ảnh trong lô từ 0; không dù
 
     // 3. GỌI API GEMINI
     if (docType === "ADULT_18") {
-      prompt += `\n\nTRƯỜNG SO_KHAM_BENH: Đọc số khám bệnh ở góc bên trái phía trên của trang đầu tiên mỗi phiếu khám. Giữ nguyên đầy đủ chữ số/ký tự, đặc biệt số 0 ở đầu; nếu không đọc chắc chắn thì trả về chuỗi rỗng.`;
+      prompt += `\n\nTRƯỜNG SO_KHAM_BENH: Đọc TOÀN BỘ mã khám bệnh ở góc bên trái phía trên của trang đầu tiên mỗi phiếu khám. Mã có thể gồm phần số viết tay nối liền với phần mã in/đánh máy phía sau; phải ghép và trả về đầy đủ cả hai phần, không chỉ phần viết tay. Ví dụ nếu phiếu ghi phần viết tay "47590" và mã phía sau "GKSK-52208/26" thì kết quả bắt buộc là "47590GKSK-52208/26". Giữ nguyên đầy đủ chữ số/ký tự, dấu gạch ngang, dấu gạch chéo và số 0 ở đầu; không tự thêm khoảng trắng hoặc ký tự phân cách. Nếu một ký tự không chắc chắn, ưu tiên đọc từ ảnh và chỉ trả về chuỗi rỗng khi không thể xác định.`;
       responseSchema.items.properties.SO_KHAM_BENH = {
         type: "STRING",
-        description: "Số khám bệnh ở góc bên trái phía trên trang đầu tiên phiếu khám; giữ nguyên số 0 ở đầu nếu có"
+        description: "Toàn bộ mã khám bệnh ở góc bên trái phía trên trang đầu tiên, gồm cả phần viết tay và mã in phía sau, ví dụ 47590GKSK-52208/26"
       };
     }
 
