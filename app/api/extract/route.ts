@@ -294,6 +294,14 @@ QUY TẮC: page_start/page_end là chỉ số ảnh trong lô từ 0; không dù
     }
 
     // 3. GỌI API GEMINI
+    if (docType === "ADULT_18") {
+      prompt += `\n\nTRƯỜNG SO_KHAM_BENH: Đọc số khám bệnh ở góc bên trái phía trên của trang đầu tiên mỗi phiếu khám. Giữ nguyên đầy đủ chữ số/ký tự, đặc biệt số 0 ở đầu; nếu không đọc chắc chắn thì trả về chuỗi rỗng.`;
+      responseSchema.items.properties.SO_KHAM_BENH = {
+        type: "STRING",
+        description: "Số khám bệnh ở góc bên trái phía trên trang đầu tiên phiếu khám; giữ nguyên số 0 ở đầu nếu có"
+      };
+    }
+
     const requestBody: any = {
       contents: [{ parts: [{ text: prompt }, ...imageParts] }],
       generationConfig: {

@@ -31,6 +31,7 @@ const ADMINISTRATIVE_FIELDS = new Set([
 
 // Thứ tự các trường lâm sàng lấy theo đúng các cột Y:CY của file Excel mẫu.
 const ADULT_CLINICAL_FIELD_ORDER = [
+  "SO_KHAM_BENH",
   "TSGD_MAC_BENH", "TSGD_MA_BENH",
   "TSBT_BENH_TRONG_5_NAM_QUA", "TSBT_BENH_THAN_KINH", "TSBT_BENH_MAT", "TSBT_BENH_TAI",
   "TSBT_BENH_TIM", "TSBT_PHAU_THUAT_TIM", "TSBT_TANG_HUYET_AP", "TSBT_KHO_THO",
