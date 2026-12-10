@@ -55,14 +55,16 @@ const ADULT_CLINICAL_FIELD_ORDER = [
 ];
 const ADULT_CLINICAL_FIELD_SET = new Set(ADULT_CLINICAL_FIELD_ORDER);
 
-// Đủ 33 trường dữ liệu của mẫu Excel học sinh (cột B:AH).
+// Các trường dữ liệu của mẫu Excel học sinh (cột B:AL).
 const STUDENT_FIELD_ORDER = [
   "idNumber", "fullName", "gender", "dateOfBirth", "age", "ethnicity",
   "idIssueDate", "idIssuePlace", "phone", "province", "ward", "addressDetail",
   "bloodGroup", "schoolCode", "height", "weight", "bmi", "pulse", "bloodPressure",
   "visionRightWithoutGlasses", "visionLeftWithoutGlasses",
   "visionRightWithGlasses", "visionLeftWithGlasses", "eyeOtherDiseases",
-  "entOtherDiseases", "upperJawExamination", "lowerJawExamination",
+  "entOtherDiseases", "hearingLeftNormalSpeech", "hearingRightNormalSpeech",
+  "hearingLeftWhisperedSpeech", "hearingRightWhisperedSpeech",
+  "upperJawExamination", "lowerJawExamination",
   "dentalOtherDiseases", "prolongedSadnessAnxietyInsomniaNote",
   "abnormalBehaviorSelfHarmRiskNote", "KET_LUAN_CHUNG",
   "MEDICAL_HISTORY_NOTE", "referToFacilityDetail"
@@ -95,6 +97,10 @@ const STUDENT_FIELD_LABELS: Record<string, string> = {
   visionLeftWithGlasses: "Thị lực mắt trái có kính",
   eyeOtherDiseases: "Bệnh khác về mắt",
   entOtherDiseases: "Bệnh khác Tai-Mũi-Họng",
+  hearingLeftNormalSpeech: "Tai trái – nói thường (m)",
+  hearingRightNormalSpeech: "Tai phải – nói thường (m)",
+  hearingLeftWhisperedSpeech: "Tai trái – nói thầm (m)",
+  hearingRightWhisperedSpeech: "Tai phải – nói thầm (m)",
   upperJawExamination: "Kết quả khám hàm trên",
   lowerJawExamination: "Kết quả khám hàm dưới",
   dentalOtherDiseases: "Bệnh khác Răng-Hàm-Mặt",
@@ -1347,7 +1353,10 @@ async function exportToExcel() {
       const rowNumber = dataStartRow + index;
       setTextCell(cellAddress(rowNumber, 1), index + 1);
 
-      for (let col = 2; col <= 34; col++) {
+      // Duyệt theo mapping key thực tế ở hàng 2 để không làm mất các cột
+      // bổ sung và không làm thay đổi cách ánh xạ động từ mẫu Excel.
+      const range = XLSX.utils.decode_range(worksheet["!ref"] || "A1:A1");
+      for (let col = 2; col <= range.e.c + 1; col++) {
         const keyCell = worksheet[cellAddress(2, col)];
         const key = String(keyCell?.v ?? "").trim();
 
@@ -1389,7 +1398,7 @@ async function exportToExcel() {
     downloadWorkbook(outputBuffer, fileName);
 
     setStatus(
-      `✅ Đã xuất ${reconciledData.length} hồ sơ học sinh theo mẫu Excel 34 cột.`
+      `✅ Đã xuất ${reconciledData.length} hồ sơ học sinh theo mẫu Excel có ${XLSX.utils.decode_range(worksheet["!ref"] || "A1:A1").e.c} cột dữ liệu.`
     );
 
   } catch (error: any) {
