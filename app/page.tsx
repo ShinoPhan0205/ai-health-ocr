@@ -57,7 +57,7 @@ const ADULT_CLINICAL_FIELD_SET = new Set(ADULT_CLINICAL_FIELD_ORDER);
 
 // Các trường dữ liệu của mẫu Excel học sinh (cột B:AL).
 const STUDENT_FIELD_ORDER = [
-  "idNumber", "fullName", "gender", "dateOfBirth", "age", "ethnicity",
+  "SO_KHAM_BENH", "idNumber", "fullName", "gender", "dateOfBirth", "age", "ethnicity",
   "idIssueDate", "idIssuePlace", "phone", "province", "ward", "addressDetail",
   "bloodGroup", "schoolCode", "height", "weight", "bmi", "pulse", "bloodPressure",
   "visionRightWithoutGlasses", "visionLeftWithoutGlasses",
@@ -72,6 +72,7 @@ const STUDENT_FIELD_ORDER = [
 
 // Nhãn tiếng Việt chỉ phục vụ giao diện; giữ nguyên key ánh xạ để không ảnh hưởng AI/Excel.
 const STUDENT_FIELD_LABELS: Record<string, string> = {
+  SO_KHAM_BENH: "Số khám bệnh",
   idNumber: "Số định danh cá nhân",
   fullName: "Họ và tên",
   gender: "Giới tính",

@@ -89,6 +89,8 @@ QUY TẮC BẮT BUỘC:
 12. Không trả về trường facilityName/examinationDate hoặc các trường ngoài schema.
 Chỉ trả về JSON theo schema.`;
 
+      prompt += `\n\nTRƯỜNG SO_KHAM_BENH: Đọc toàn bộ số khám bệnh ở góc bên trái phía trên của trang đầu tiên mỗi phiếu học sinh. Giữ nguyên đầy đủ chữ số, số 0 ở đầu và ký tự đi kèm nếu có; không tự thêm khoảng trắng hoặc ký tự phân cách. Chỉ trả về chuỗi rỗng khi không thể xác định chắc chắn.`;
+
       responseSchema = {
         type: "ARRAY",
         description: "Mỗi phần tử là dữ liệu của đúng một hồ sơ học sinh đã được KEY 3 xác định ranh giới",
@@ -98,6 +100,7 @@ Chỉ trả về JSON theo schema.`;
             segment_index: { type: "INTEGER" },
             page_start: { type: "INTEGER" },
             page_end: { type: "INTEGER" },
+            SO_KHAM_BENH: { type: "STRING", description: "Toàn bộ số khám bệnh ở góc bên trái phía trên trang đầu tiên, giữ nguyên cả số 0 ở đầu và ký tự đi kèm nếu có" },
             idNumber: { type: "STRING" },
             fullName: { type: "STRING" },
             gender: { type: "STRING" },
@@ -427,7 +430,7 @@ console.log(
     const normalizationStartedAt = Date.now();
     if (docType === "STUDENT") {
       const studentFields = [
-        "idNumber", "fullName", "gender", "dateOfBirth", "age", "ethnicity",
+        "SO_KHAM_BENH", "idNumber", "fullName", "gender", "dateOfBirth", "age", "ethnicity",
         "idIssueDate", "idIssuePlace", "phone", "province", "ward", "addressDetail",
         "bloodGroup", "schoolCode", "height", "weight", "bmi", "pulse", "bloodPressure",
         "visionRightWithoutGlasses", "visionLeftWithoutGlasses",
