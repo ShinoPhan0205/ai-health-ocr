@@ -438,10 +438,9 @@ export default function OCRPage() {
   }
 
   // --- 4. HÀM GỌI API ---
-  async function fetchWithRetry(
-    modelId: string,
+  async function fetchDualWithRetry(
     pages: ValidPage[],
-    retries = 3,
+    retries = 2,
     patientRanges?: Array<{ segment_index: number; page_start: number; page_end: number }>
   ): Promise<any> {
     const requestStartedAt = Date.now();
@@ -449,28 +448,36 @@ export default function OCRPage() {
 
     for (let i = 0; i < retries; i++) {
       try {
-        const res = await fetch("/api/extract", {
+        // Gửi ảnh một lần cho server. Server sẽ chạy M1 và M2 song song,
+        // tránh nhân đôi request body base64 lớn từ browser lên Vercel.
+        const res = await fetch("/api/extract-dual", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ modelId, pages: aiPayload, docType, patientRanges }),
+          body: JSON.stringify({ pages: aiPayload, docType, patientRanges }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Lỗi API");
+        if (!res.ok) {
+          const error = new Error(data.error || "Lỗi API") as Error & { status?: number };
+          error.status = res.status;
+          throw error;
+        }
         console.info("[KSK Performance] Gemini request", {
-          model: modelId,
+          models: ["MODEL_1", "MODEL_2"],
           pages: pages.length,
           attempt: i + 1,
           clientRoundTripMs: Date.now() - requestStartedAt,
           serverMetrics: data.performance || null
         });
-        return data;
+        return { res1: data.model1, res2: data.model2 };
       } catch (err: any) {
-        if (i === retries - 1) throw err;
-        console.warn(`Lần ${i + 1} lỗi với ${modelId}, thử lại...`);
+        const retryableStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
+        const canRetry = err?.status === undefined || retryableStatuses.has(err.status);
+        if (i === retries - 1 || !canRetry) throw err;
+        console.warn(`Lần ${i + 1} lỗi khi gọi M1/M2, thử lại một lần...`);
         await new Promise(r => setTimeout(r, 2000));
       }
     }
-    throw new Error(`Không gọi được ${modelId} sau ${retries} lần thử.`);
+    throw new Error(`Không gọi được M1/M2 sau ${retries} lần thử.`);
   }
 
   // --- 5. HÀM XỬ LÝ AI ---
@@ -580,11 +587,9 @@ export default function OCRPage() {
           setStatus(`🧠 Đang gửi đợt ${batchNumber} — ${batchRanges.length} hồ sơ, ${batchPages.length}/15 trang MAIN_EXAM cho M1 và M2...${batchNumber === 1 ? leadingPagesNotice : ""}`);
           const batchStartedAt = Date.now();
 
-          // M1 và M2 nhận đúng cùng ảnh render từ PDF gốc, chạy độc lập song song.
-          const [res1, res2] = await Promise.all([
-            fetchWithRetry("MODEL_1", batchPages, 3, requestRanges),
-            fetchWithRetry("MODEL_2", batchPages, 3, requestRanges)
-          ]);
+          // Browser chỉ gửi một request body; /api/extract-dual chạy M1/M2
+          // độc lập song song phía server.
+          const { res1, res2 } = await fetchDualWithRetry(batchPages, 2, requestRanges);
 
           console.info("[KSK Performance] Dual AI batch completed", {
             batch: batchNumber,
