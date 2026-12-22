@@ -448,7 +448,7 @@ export default function OCRPage() {
 
     for (let i = 0; i < retries; i++) {
       try {
-        // Gửi ảnh một lần cho server. Server sẽ chạy M1 và M2 song song,
+        // Gửi ảnh một lần cho server. Server sẽ chạy M1 và M2 đồng thời phía server,
         // tránh nhân đôi request body base64 lớn từ browser lên Vercel.
         const res = await fetch("/api/extract-dual", {
           method: "POST",
@@ -457,7 +457,9 @@ export default function OCRPage() {
         });
         const data = await res.json();
         if (!res.ok) {
-          const error = new Error(data.error || "Lỗi API") as Error & { status?: number };
+          const error = new Error(
+            [data.error, data.detail].filter(Boolean).join(" ") || "Lỗi API"
+          ) as Error & { status?: number };
           error.status = res.status;
           throw error;
         }
@@ -588,7 +590,7 @@ export default function OCRPage() {
           const batchStartedAt = Date.now();
 
           // Browser chỉ gửi một request body; /api/extract-dual chạy M1/M2
-          // độc lập song song phía server.
+          // độc lập và đồng thời phía server.
           const { res1, res2 } = await fetchDualWithRetry(batchPages, 2, requestRanges);
 
           console.info("[KSK Performance] Dual AI batch completed", {

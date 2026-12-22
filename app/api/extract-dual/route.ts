@@ -7,6 +7,8 @@ export const maxDuration = 300;
 /**
  * Nhận một request chứa ảnh base64 rồi chạy hai model trong cùng invocation.
  * Không gọi qua HTTP nội bộ: body lớn chỉ đi từ browser vào Vercel một lần.
+ * Hai model chạy đồng thời để giữ thời gian xử lý thấp nhất; body lớn vẫn chỉ
+ * đi từ browser vào Vercel một lần.
  */
 export async function POST(request: Request): Promise<NextResponse> {
   try {
@@ -30,14 +32,16 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     if (!model1Response.ok || !model2Response.ok) {
       const failedModel = !model1Response.ok ? "MODEL_1" : "MODEL_2";
+      const failedResponse = !model1Response.ok ? model1Response : model2Response;
       const failedResult = !model1Response.ok ? model1 : model2;
       return NextResponse.json(
         {
-          error: `${failedModel} không xử lý được batch ảnh.`,
+          error: `${failedModel} không xử lý được batch ảnh: ${failedResult?.error || "Lỗi không xác định"}`,
           model1,
           model2,
           failedModel,
-          detail: failedResult?.error || "Lỗi không xác định"
+          detail: failedResult?.error || "Lỗi không xác định",
+          upstreamStatus: failedResponse.status
         },
         { status: 502 }
       );
