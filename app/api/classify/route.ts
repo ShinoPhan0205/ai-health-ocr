@@ -278,10 +278,14 @@ export async function POST(request: Request) {
     const body = await request.json();
     blobPath = String(body?.pathname || "");
     const totalPages = Number(body?.totalPages);
-    const normalizedDocType = String(body?.docType ?? "").trim().toUpperCase();
-    const docType = normalizedDocType === "STUDENT"
+    const rawDocType = body?.docType ?? body?.selectedDocType ?? body?.documentType;
+    const normalizedDocType = String(rawDocType ?? "")
+      .trim()
+      .toUpperCase()
+      .replace(/[\s-]+/g, "_");
+    const docType = ["STUDENT", "STUDENT_18", "HOC_SINH", "HOCSINH"].includes(normalizedDocType)
       ? "STUDENT"
-      : normalizedDocType === "ADULT_18"
+      : ["ADULT_18", "ADULT18", "ADULT", "NGUOI_LON", "NGUOILON"].includes(normalizedDocType)
         ? "ADULT_18"
         : null;
     if (!docType) return NextResponse.json({ error: "Không xác định được loại hồ sơ để phân loại." }, { status: 400 });

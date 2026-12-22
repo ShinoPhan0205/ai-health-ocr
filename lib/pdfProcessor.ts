@@ -89,9 +89,9 @@ function scoreDocumentTypeFromText(text: string): DocumentTypeEvidence {
   if (hasUnder) adultScore = Math.max(0, adultScore - 4);
   if (hasAbove && !hasUnder) studentScore = Math.max(0, studentScore - 2);
 
-  const hasUsableTitle = titleScore >= 2;
   const margin = Math.abs(adultScore - studentScore);
-  const docType = hasUsableTitle && margin >= 2 && Math.max(adultScore, studentScore) >= 4
+  const hasStrongRangeSignal = margin >= 2 && Math.max(adultScore, studentScore) >= 4;
+  const docType = hasStrongRangeSignal && (titleScore >= 1 || Math.max(adultScore, studentScore) >= 8)
     ? (adultScore > studentScore ? "ADULT_18" : "STUDENT")
     : "UNKNOWN";
 
@@ -163,7 +163,8 @@ export async function detectPdfDocumentType(
       }
     }
     const totalMargin = Math.abs(adultScore - studentScore);
-    const docType = titleScore >= 2 && totalMargin >= 3 && Math.max(adultScore, studentScore) >= 5
+    const hasStrongDocumentSignal = totalMargin >= 3 && Math.max(adultScore, studentScore) >= 5;
+    const docType = hasStrongDocumentSignal && (titleScore >= 1 || Math.max(adultScore, studentScore) >= 8)
       ? (adultScore > studentScore ? "ADULT_18" : "STUDENT")
       : "UNKNOWN";
     console.info("[KSK Document Type Detection Summary]", {

@@ -336,12 +336,17 @@ export default function OCRPage() {
 
         setStatus(`🧠 KEY 3 đang phân loại toàn bộ PDF theo biểu mẫu ${selectedDocType === "STUDENT" ? "học sinh" : "người lớn"}...`);
         const classifyStartedAt = Date.now();
+        const requestDocType = selectedDocType === "STUDENT" ? "STUDENT" : "ADULT_18";
+        console.info("[KSK Classification Request]", {
+          docType: requestDocType,
+          detectedDocType: selectedDocType
+        });
         const classifyResponse = await fetch("/api/classify", {
           method: "POST",
           headers: {
             "Content-Type": "application/json"
           },
-          body: JSON.stringify({ pathname: blob.pathname, totalPages: compressed.totalPages, docType: selectedDocType })
+          body: JSON.stringify({ pathname: blob.pathname, totalPages: compressed.totalPages, docType: requestDocType })
         });
         const classificationData = await classifyResponse.json();
         classificationMs = Date.now() - classifyStartedAt;
