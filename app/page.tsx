@@ -11,7 +11,7 @@ interface FieldData {
   m1: string;
   m2: string;
   final: string;
-  status: "AGREED" | "DISAGREED";
+  status: "AGREED" | "DISAGREED" | "PARTIAL";
 }
 
 interface PatientData {
@@ -470,7 +470,16 @@ export default function OCRPage() {
           clientRoundTripMs: Date.now() - requestStartedAt,
           serverMetrics: data.performance || null
         });
-        return { res1: data.model1, res2: data.model2 };
+        return {
+          res1: data.model1,
+          res2: data.model2,
+          modelAvailability: {
+            model1: data.model1?.available !== false,
+            model2: data.model2?.available !== false
+          },
+          partial: data.partial === true,
+          failedModels: Array.isArray(data.failedModels) ? data.failedModels : []
+        };
       } catch (err: any) {
         const retryableStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
         const canRetry = err?.status === undefined || retryableStatuses.has(err.status);
@@ -498,6 +507,7 @@ export default function OCRPage() {
       const BATCH_SIZE = MAX_AI_PAGES_PER_PATIENT;
       const allM1Patients: any[] = [];
       const allM2Patients: any[] = [];
+      let failedModels = new Set<string>();
       let adultRanges: Array<{ id: number; start: number; end: number }> = [];
       let skippedIncompleteNotice = "";
 
@@ -591,7 +601,12 @@ export default function OCRPage() {
 
           // Browser chỉ gửi một request body; /api/extract-dual chạy M1/M2
           // độc lập và đồng thời phía server.
-          const { res1, res2 } = await fetchDualWithRetry(batchPages, 2, requestRanges);
+          const {
+            res1,
+            res2,
+            failedModels: batchFailedModels
+          } = await fetchDualWithRetry(batchPages, 2, requestRanges);
+          batchFailedModels.forEach((model: string) => failedModels.add(model));
 
           console.info("[KSK Performance] Dual AI batch completed", {
             batch: batchNumber,
@@ -699,6 +714,13 @@ export default function OCRPage() {
         groups.sort((a, b) => a.start - b.start);
       }
 
+      if (failedModels.size > 0) {
+        const modelWarning = `Không thể nhận kết quả từ ${Array.from(failedModels).join(", ")} sau khi retry; cần kiểm tra hồ sơ và ảnh gốc.`;
+        groups.forEach(group => {
+          group.warning = group.warning ? `${group.warning} ${modelWarning}` : modelWarning;
+        });
+      }
+
       const allReconciledData: PatientData[] = groups.map((group, index) => {
         // Không sao chép kết quả một model sang cột model còn thiếu; phải thể hiện đúng model nào chưa trả kết quả.
         const p1 = group.a || {};
@@ -753,12 +775,17 @@ export default function OCRPage() {
             val1 = hearingDefaults[key];
             val2 = hearingDefaults[key];
           }
+          const hasMissingModel = !group.a || !group.b;
+          const hasAnyValue = Boolean(val1 || val2);
+          const isSystemDefault = docType === "ADULT_18" && Boolean(hearingDefaults[key]);
           const isAgreed = val1.toLowerCase() === val2.toLowerCase();
           patientReconciled[key] = {
             m1: val1,
             m2: val2,
             final: isAgreed ? val1 : (val1 || val2),
-            status: isAgreed ? "AGREED" : "DISAGREED"
+            status: hasMissingModel && hasAnyValue && !isSystemDefault
+              ? "PARTIAL"
+              : (isAgreed ? "AGREED" : "DISAGREED")
           };
         });
         return patientReconciled as PatientData;
@@ -779,7 +806,7 @@ export default function OCRPage() {
       ]);
       console.groupEnd();
       const fullPipelineMs = uploadPreparationMsRef.current + aiRunTotalMs;
-      setStatus(`🎉 Hoàn tất ${allReconciledData.length} hồ sơ. AI: ${(aiRunTotalMs / 1000).toFixed(1)} giây; từ lúc tải PDF đến kết quả: ${(fullPipelineMs / 1000).toFixed(1)} giây. ${needsReview ? `Có ${needsReview} hồ sơ cần kiểm tra do thiếu kết quả từ một model.` : "M1 và M2 đã được đối chiếu theo ranh giới MAIN_EXAM do KEY 3 xác nhận."}${skippedIncompleteNotice}`);
+      setStatus(`🎉 Hoàn tất ${allReconciledData.length} hồ sơ. AI: ${(aiRunTotalMs / 1000).toFixed(1)} giây; từ lúc tải PDF đến kết quả: ${(fullPipelineMs / 1000).toFixed(1)} giây. ${failedModels.size > 0 ? `Có lỗi tạm thời ở ${Array.from(failedModels).join(", ")}; các trường cần kiểm tra lại.` : needsReview ? `Có ${needsReview} hồ sơ cần kiểm tra do thiếu kết quả từ một model.` : "M1 và M2 đã được đối chiếu theo ranh giới MAIN_EXAM do KEY 3 xác nhận."}${skippedIncompleteNotice}`);
     } catch (error: any) {
       console.error(error);
       setStatus("❌ Lỗi: " + error.message);
@@ -846,7 +873,7 @@ export default function OCRPage() {
       Object.keys(p || {}).forEach(k => {
         if (k !== "_id" && k !== "patientImages" && k !== "_groupingWarning" &&
             (docType !== "ADULT_18" || ADULT_CLINICAL_FIELD_SET.has(k)) &&
-            p[k]?.status === "DISAGREED") {
+            (p[k]?.status === "DISAGREED" || p[k]?.status === "PARTIAL")) {
           count++;
         }
       });
@@ -1508,7 +1535,7 @@ async function exportToExcel() {
                 k !== "patientImages" &&
                 k !== "_groupingWarning" &&
                 (docType !== "ADULT_18" || ADULT_CLINICAL_FIELD_SET.has(k)) &&
-                p[k]?.status === "DISAGREED"
+                (p[k]?.status === "DISAGREED" || p[k]?.status === "PARTIAL")
               );
               const hasConflict = unresolvedClinicalFields.length > 0;
               const hasModelWarning = Boolean(p._groupingWarning);
@@ -1654,17 +1681,22 @@ async function exportToExcel() {
                  if (docType === "ADULT_18" && (ADMINISTRATIVE_FIELDS.has(key) || !ADULT_CLINICAL_FIELD_SET.has(key))) return null;
                  const field = currentPatientData[key];
                  const isAgreed = field?.status === "AGREED";
+                 const isPartial = field?.status === "PARTIAL";
 
                  return (
                    <div key={key} style={{ 
-                     background: isAgreed ? "transparent" : "#fef2f2", 
+                     background: isAgreed ? "transparent" : (isPartial ? "#fffbeb" : "#fef2f2"),
                      padding: isAgreed ? "0" : "12px", 
                      borderRadius: "8px",
-                     border: isAgreed ? "none" : "1px solid #fca5a5"
+                     border: isAgreed ? "none" : (isPartial ? "1px solid #fbbf24" : "1px solid #fca5a5")
                    }}>
                      <label style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", fontWeight: "bold", color: "#4b5563", marginBottom: "8px" }}>
                        {docType === "STUDENT" ? (STUDENT_FIELD_LABELS[key] || key) : key}
-                       {!isAgreed && <span style={{ color: "#ef4444", fontSize: "11px", fontWeight: "bold" }}>Bất đồng</span>}
+                       {!isAgreed && (
+                         <span style={{ color: isPartial ? "#b45309" : "#ef4444", fontSize: "11px", fontWeight: "bold" }}>
+                           {isPartial ? "Thiếu model" : "Bất đồng"}
+                         </span>
+                       )}
                      </label>
                      
                      {!isAgreed && (

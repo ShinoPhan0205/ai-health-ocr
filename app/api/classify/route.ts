@@ -354,7 +354,16 @@ export async function POST(request: Request) {
       body: JSON.stringify({
         contents: [{
           parts: [
-            { text: buildClassificationPrompt(totalPages, docType) },
+            { text: docType === "ADULT_18"
+              ? `${buildClassificationPrompt(totalPages, docType)}
+
+BỔ SUNG NHẬN DIỆN PHIẾU NGƯỜI LỚN:
+- Phiếu MAIN_EXAM có cấu trúc khám sức khỏe người lớn, thường gồm thông tin hành chính, tiền sử, khám lâm sàng/chuyên khoa và kết luận của bác sĩ.
+- Trang LAB thường có tiêu đề kết quả xét nghiệm, bảng tên xét nghiệm, kết quả, đơn vị và khoảng tham chiếu; không được đưa vào main_exam_pages.
+- Trang ATTACHMENT có thể là siêu âm, X-quang, điện tim hoặc giấy tờ bổ sung; không được đưa vào main_exam_pages.
+- Không dùng việc trang bị nghiêng, có dấu mộc, chữ ký hoặc có lại tên bệnh nhân trong trang xét nghiệm để mở hồ sơ mới.
+- Khi không chắc chắn trang thuộc MAIN_EXAM, LAB hay ATTACHMENT, đưa trang vào unknown_pages và đặt REVIEW_REQUIRED thay vì tự đoán.`
+              : buildClassificationPrompt(totalPages, docType) },
             { fileData: { mimeType: "application/pdf", fileUri: geminiFile.uri } }
           ]
         }],

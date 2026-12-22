@@ -190,7 +190,24 @@ Chỉ trả về JSON theo schema, không kèm giải thích.`
 NHIỆM VỤ: đọc các ảnh trong lô và nhóm các trang thuộc cùng một bệnh nhân, sau đó trích xuất thông tin.
 QUY TẮC: page_start/page_end là chỉ số ảnh trong lô từ 0; không dùng số trang in trên biểu mẫu; không gộp chỉ vì trùng họ tên; không bịa dữ liệu; trả về JSON đúng schema.`;
 
-      // Thêm responseSchema cho ADULT_18 để Gemini ép khung JSON chuẩn 100%, chống lỗi gãy mảng hoặc mất dữ liệu ở người cuối
+    if (docType === "ADULT_18") {
+      // Bố cục giữa các phiếu người lớn có thể lệch hoặc thay đổi; yêu cầu AI
+      // định vị theo nhãn/nhóm nội dung thay vì giả định tọa độ cố định.
+      prompt += `
+
+NGUYÊN TẮC ĐỌC PHIẾU NGƯỜI LỚN VỚI BỐ CỤC KHÔNG ĐỒNG NHẤT:
+- Không giả định một trường luôn nằm tại cùng tọa độ hoặc cùng số dòng giữa các phiếu.
+- Xác định trường bằng nhãn nhìn thấy trên ảnh, tiêu đề nhóm, quan hệ trái/phải/trên/dưới và các dòng trong cùng bảng.
+- Chỉ lấy giá trị nằm trong cùng nhóm với nhãn. Không lấy giá trị từ bảng xét nghiệm, trang phụ lục hoặc chuyên khoa kế bên chỉ vì chúng ở gần nhau.
+- Với trang có bảng, đọc tiêu đề cột và tên dòng trước khi đọc giá trị; không ghép giá trị của dòng này sang dòng khác.
+- Với ô Có/Không hoặc ô phân loại, chỉ ghi kết quả khi nhìn thấy dấu đánh dấu đủ rõ và thuộc đúng ô; nếu không chắc chắn để chuỗi rỗng.
+- Với chữ viết tay, dấu mộc và chữ ký, ưu tiên nội dung nằm trong vùng của đúng chuyên khoa; không coi nét gạch/chữ ký chạy qua nhiều dòng là giá trị của từng dòng nếu chưa xác định được phạm vi.
+- Nếu cùng một nhãn xuất hiện nhiều lần, bắt buộc dùng tiêu đề nhóm để phân biệt; không chọn lần xuất hiện đầu tiên một cách máy móc.
+- Nếu không thể xác định chắc chắn trường hoặc nhóm, để trống trường đó. Tuyệt đối không điền giá trị dự đoán.
+`;
+    }
+
+    // Thêm responseSchema cho ADULT_18 để Gemini ép khung JSON chuẩn 100%, chống lỗi gãy mảng hoặc mất dữ liệu ở người cuối
       responseSchema = {
         type: "ARRAY",
         description: "Danh sách hồ sơ khám sức khỏe người lớn",
@@ -336,7 +353,26 @@ QUY TẮC: page_start/page_end là chỉ số ảnh trong lô từ 0; không dù
 
     const data = await response.json();
     geminiWaitMs = Date.now() - geminiStartedAt;
-    if (data.error) throw new Error(data.error.message);
+
+    // Giữ lại mã lỗi gốc của Gemini để endpoint dual có thể retry đúng
+    // model bị quá tải mà không gọi lại model đã thành công.
+    if (!response.ok || data.error) {
+      const errorMessage = data?.error?.message ||
+        `Gemini trả về HTTP ${response.status}.`;
+      const upstreamStatus = response.status || 500;
+      const retryableStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
+      const retryableMessage = /high demand|resource exhausted|unavailable|temporarily|overloaded|try again/i.test(errorMessage);
+      const retryable = retryableStatuses.has(upstreamStatus) || retryableMessage;
+
+      return NextResponse.json(
+        { error: errorMessage, upstreamStatus, retryable },
+        {
+          status: retryable
+            ? (upstreamStatus >= 400 ? upstreamStatus : 503)
+            : (upstreamStatus >= 400 ? upstreamStatus : 500)
+        }
+      );
+    }
 
     const parseStartedAt = Date.now();
     const textResult = data.candidates?.[0]?.content?.parts?.[0]?.text;

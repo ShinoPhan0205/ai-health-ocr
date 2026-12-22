@@ -1,63 +1,164 @@
 import { NextResponse } from "next/server";
 import { POST as extractSingleModel } from "../extract/route";
 
-// Giữ cùng giới hạn thời gian với endpoint trích xuất đơn model.
 export const maxDuration = 300;
 
+type ModelId = "MODEL_1" | "MODEL_2";
+
+const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+const sleep = (milliseconds: number) =>
+  new Promise(resolve => setTimeout(resolve, milliseconds));
+
+function isRetryableModelError(status: number, data: any) {
+  const message = String(data?.error || "");
+  return Boolean(data?.retryable) ||
+    RETRYABLE_STATUSES.has(status) ||
+    /high demand|resource exhausted|unavailable|temporarily|overloaded|try again/i.test(message);
+}
+
+function getRetryAfterMs(response: Response) {
+  const retryAfter = response.headers.get("retry-after");
+  if (!retryAfter) return null;
+
+  const seconds = Number(retryAfter);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+
+  const dateMs = Date.parse(retryAfter);
+  return Number.isFinite(dateMs)
+    ? Math.max(0, dateMs - Date.now())
+    : null;
+}
+
+async function callModelWithRetry(
+  payload: any,
+  modelId: ModelId,
+  maxAttempts = 4
+) {
+  let lastData: any = { error: `${modelId} không trả về kết quả.` };
+  let lastStatus = 500;
+  let totalWaitMs = 0;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const response = await extractSingleModel(
+      new Request("http://internal.local/api/extract", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, modelId })
+      })
+    );
+    const data = await response.json();
+
+    if (response.ok) {
+      return {
+        modelId,
+        ok: true,
+        data,
+        attempts: attempt,
+        totalWaitMs
+      };
+    }
+
+    lastData = data;
+    lastStatus = Number(data?.upstreamStatus || response.status || 500);
+
+    if (!isRetryableModelError(lastStatus, data) || attempt === maxAttempts) {
+      break;
+    }
+
+    const retryAfterMs = getRetryAfterMs(response);
+    const exponentialMs = Math.min(16000, 1000 * (2 ** (attempt - 1)));
+    const jitterMs = Math.floor(Math.random() * 1000);
+    const waitMs = Math.min(30000, retryAfterMs ?? exponentialMs + jitterMs);
+    totalWaitMs += waitMs;
+    console.warn("[KSK Gemini Retry]", {
+      modelId,
+      attempt,
+      nextAttempt: attempt + 1,
+      status: lastStatus,
+      waitMs
+    });
+    await sleep(waitMs);
+  }
+
+  return {
+    modelId,
+    ok: false,
+    data: lastData,
+    status: lastStatus,
+    attempts: maxAttempts,
+    totalWaitMs
+  };
+}
+
 /**
- * Nhận một request chứa ảnh base64 rồi chạy hai model trong cùng invocation.
- * Không gọi qua HTTP nội bộ: body lớn chỉ đi từ browser vào Vercel một lần.
- * Hai model chạy đồng thời để giữ thời gian xử lý thấp nhất; body lớn vẫn chỉ
- * đi từ browser vào Vercel một lần.
+ * Browser gửi một payload ảnh duy nhất. M1 và M2 chạy song song lần đầu;
+ * nếu một model gặp lỗi tạm thời thì chỉ model đó được retry ở server.
  */
 export async function POST(request: Request): Promise<NextResponse> {
   try {
     const payload = await request.json();
-    const requestBody = (modelId: "MODEL_1" | "MODEL_2") =>
-      new Request(request.url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, modelId })
-      });
 
-    const [model1Response, model2Response] = await Promise.all([
-      extractSingleModel(requestBody("MODEL_1")),
-      extractSingleModel(requestBody("MODEL_2"))
+    const [model1Result, model2Result] = await Promise.all([
+      callModelWithRetry(payload, "MODEL_1"),
+      callModelWithRetry(payload, "MODEL_2")
     ]);
 
-    const [model1, model2] = await Promise.all([
-      model1Response.json(),
-      model2Response.json()
-    ]);
+    const model1 = {
+      ...(model1Result.data || {}),
+      patients: Array.isArray(model1Result.data?.patients)
+        ? model1Result.data.patients
+        : [],
+      available: model1Result.ok,
+      attempts: model1Result.attempts,
+      retryWaitMs: model1Result.totalWaitMs,
+      error: model1Result.ok ? undefined : model1Result.data?.error
+    };
+    const model2 = {
+      ...(model2Result.data || {}),
+      patients: Array.isArray(model2Result.data?.patients)
+        ? model2Result.data.patients
+        : [],
+      available: model2Result.ok,
+      attempts: model2Result.attempts,
+      retryWaitMs: model2Result.totalWaitMs,
+      error: model2Result.ok ? undefined : model2Result.data?.error
+    };
 
-    if (!model1Response.ok || !model2Response.ok) {
-      const failedModel = !model1Response.ok ? "MODEL_1" : "MODEL_2";
-      const failedResponse = !model1Response.ok ? model1Response : model2Response;
-      const failedResult = !model1Response.ok ? model1 : model2;
+    const failedModels = [model1Result, model2Result]
+      .filter(result => !result.ok)
+      .map(result => result.modelId);
+    const hasSuccessfulModel = model1Result.ok || model2Result.ok;
+
+    if (!hasSuccessfulModel) {
       return NextResponse.json(
         {
-          error: `${failedModel} không xử lý được batch ảnh: ${failedResult?.error || "Lỗi không xác định"}`,
+          error: "Cả MODEL_1 và MODEL_2 đều không xử lý được batch ảnh.",
+          failedModels,
           model1,
-          model2,
-          failedModel,
-          detail: failedResult?.error || "Lỗi không xác định",
-          upstreamStatus: failedResponse.status
+          model2
         },
-        { status: 502 }
+        { status: 503 }
       );
     }
 
     return NextResponse.json({
       model1,
       model2,
+      partial: failedModels.length > 0,
+      failedModels,
       performance: {
         model1: model1?.performance || null,
-        model2: model2?.performance || null
+        model2: model2?.performance || null,
+        model1Attempts: model1Result.attempts,
+        model2Attempts: model2Result.attempts,
+        model1RetryWaitMs: model1Result.totalWaitMs,
+        model2RetryWaitMs: model2Result.totalWaitMs
       }
     });
   } catch (error: any) {
     return NextResponse.json(
-      { error: error?.message || "Không thể chạy đồng thời MODEL_1 và MODEL_2." },
+      { error: error?.message || "Không thể chạy MODEL_1 và MODEL_2." },
       { status: 500 }
     );
   }
