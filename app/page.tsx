@@ -258,7 +258,7 @@ export default function OCRPage() {
         setStatus(`🔎 Đang nhận diện loại PDF: ${processed}/${total} trang đầu...`);
       });
       console.info("[KSK Document Type Detection Result]", detection);
-      if (detection.docType === "UNKNOWN") {
+      if (detection.docType !== "ADULT_18" && detection.docType !== "STUDENT") {
         setPendingDocFile(file);
         setStatus("⚠️ Chưa thể xác định chắc chắn PDF là hồ sơ người lớn hay học sinh. Vui lòng xác nhận loại hồ sơ để tiếp tục.");
         return;
@@ -274,6 +274,9 @@ export default function OCRPage() {
   }
 
   async function processPdfFile(file: File, selectedDocType: "ADULT_18" | "STUDENT") {
+    if (selectedDocType !== "ADULT_18" && selectedDocType !== "STUDENT") {
+      throw new Error("Loại hồ sơ không hợp lệ. Vui lòng chọn lại Hồ sơ người lớn hoặc Hồ sơ học sinh.");
+    }
     setDocType(selectedDocType);
     setPendingDocFile(null);
     const uploadStartedAt = Date.now();

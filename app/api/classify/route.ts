@@ -278,7 +278,12 @@ export async function POST(request: Request) {
     const body = await request.json();
     blobPath = String(body?.pathname || "");
     const totalPages = Number(body?.totalPages);
-    const docType = body?.docType === "STUDENT" ? "STUDENT" : body?.docType === "ADULT_18" ? "ADULT_18" : null;
+    const normalizedDocType = String(body?.docType ?? "").trim().toUpperCase();
+    const docType = normalizedDocType === "STUDENT"
+      ? "STUDENT"
+      : normalizedDocType === "ADULT_18"
+        ? "ADULT_18"
+        : null;
     if (!docType) return NextResponse.json({ error: "Không xác định được loại hồ sơ để phân loại." }, { status: 400 });
     if (!apiKey) {
       return NextResponse.json({ error: "Chưa cấu hình GEMINI_API_KEY_3 trên Vercel." }, { status: 500 });

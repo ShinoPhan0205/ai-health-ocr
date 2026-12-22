@@ -47,30 +47,61 @@ export interface ValidPage {
 
 export type DetectedDocumentType = "ADULT_18" | "STUDENT" | "UNKNOWN";
 
-function detectDocumentTypeFromText(text: string): DetectedDocumentType {
+interface DocumentTypeEvidence {
+  docType: DetectedDocumentType;
+  adultScore: number;
+  studentScore: number;
+  titleScore: number;
+}
+
+function scoreDocumentTypeFromText(text: string): DocumentTypeEvidence {
   const normalized = normalizeOcrText(text);
   const words = new Set(normalized.split(/\s+/).filter(Boolean));
-  const titleWords = ["GIAY", "KHAM", "SUC", "KHOE"].filter(word => words.has(word)).length;
-  if (titleWords < 3 || !words.has("18")) return "UNKNOWN";
+  const has = (...values: string[]) => values.some(value => words.has(value));
+  const titleScore = ["GIAY", "KHAM", "SUC", "KHOE"].filter(word => words.has(word)).length;
 
-  // Biểu mẫu học sinh: người từ đủ 06 tuổi đến dưới 18 tuổi.
-  // Từ DUOI + 18 là dấu hiệu phân biệt quan trọng với biểu mẫu người lớn.
-  const hasStudentRange = words.has("DUOI") && words.has("18") &&
-    (words.has("06") || words.has("6") || words.has("O6") || words.has("DEN") || words.has("TUOI"));
-  const hasAdultRange = !words.has("DUOI") &&
-    ((words.has("TRO") && words.has("LEN")) ||
-     (words.has("TU") && words.has("DU") && words.has("18") &&
-      !words.has("06") && !words.has("6") && !words.has("O6") && !words.has("DEN")));
+  // OCR thường nhầm 18 thành I8, B8, 1B hoặc O8 trên ảnh scan nghiêng/mờ.
+  const hasEighteen = has("18", "I8", "B8", "1B", "O8");
+  const hasUnder = has("DUOI", "DU0I", "DUO1");
+  const hasSix = has("06", "6", "O6", "06T");
+  const hasAge = has("TUOI", "TU0I");
+  const hasFrom = has("TU", "TƯ");
+  const hasEnough = has("DU", "DU", "DU");
+  const hasAbove = has("TRO", "TR0", "LEN", "LÊN");
 
-  if (hasStudentRange && !hasAdultRange) return "STUDENT";
-  if (hasAdultRange && !hasStudentRange) return "ADULT_18";
-  return "UNKNOWN";
+  let studentScore = 0;
+  let adultScore = 0;
+
+  // Các dấu hiệu đặc trưng của tiêu đề học sinh.
+  if (hasUnder && hasEighteen) studentScore += 6;
+  if (hasUnder && hasEighteen && (hasSix || has("DEN") || hasAge)) studentScore += 3;
+  if (has("HOC") && has("SINH")) studentScore += 4;
+  else if (has("HOC") || has("SINH")) studentScore += 1;
+  if (has("TRUONG") || has("LOP")) studentScore += 1;
+
+  // Các dấu hiệu đặc trưng của tiêu đề người lớn.
+  if (hasEighteen && hasAbove) adultScore += 6;
+  if (hasEighteen && hasFrom && hasEnough && !hasUnder) adultScore += 4;
+  if (has("NGUOI") && hasEighteen && hasAbove) adultScore += 2;
+  if (hasEighteen && !hasUnder && (hasFrom || hasAbove)) adultScore += 1;
+
+  // Dấu hiệu đối nghịch giúp giảm nhầm lẫn khi OCR đọc sót một phần tiêu đề.
+  if (hasUnder) adultScore = Math.max(0, adultScore - 4);
+  if (hasAbove && !hasUnder) studentScore = Math.max(0, studentScore - 2);
+
+  const hasUsableTitle = titleScore >= 2;
+  const margin = Math.abs(adultScore - studentScore);
+  const docType = hasUsableTitle && margin >= 2 && Math.max(adultScore, studentScore) >= 4
+    ? (adultScore > studentScore ? "ADULT_18" : "STUDENT")
+    : "UNKNOWN";
+
+  return { docType, adultScore, studentScore, titleScore };
 }
 
 /**
  * Tự nhận diện loại PDF từ tiêu đề biểu mẫu ở đầu tài liệu.
- * Chỉ OCR tối đa 5 trang đầu để tránh quét toàn bộ PDF hai lần.
- * Nếu không có dấu hiệu đủ chắc chắn, trả UNKNOWN để giao diện yêu cầu xác nhận.
+ * OCR tối đa 5 trang đầu và cộng điểm từ nhiều dấu hiệu để chịu được lỗi OCR
+ * nhẹ trên tiêu đề. Chỉ trả UNKNOWN khi hai loại hồ sơ thực sự chưa đủ cách biệt.
  */
 export async function detectPdfDocumentType(
   file: File,
@@ -89,6 +120,11 @@ export async function detectPdfDocumentType(
     if (!context) throw new Error("Không thể khởi tạo canvas nhận diện loại PDF.");
 
     const pagesToCheck = Math.min(5, pdf.numPages);
+    let adultScore = 0;
+    let studentScore = 0;
+    let titleScore = 0;
+    let bestEvidencePage: number | null = null;
+    let bestEvidenceMargin = 0;
     for (let pageNumber = 1; pageNumber <= pagesToCheck; pageNumber++) {
       const page = await pdf.getPage(pageNumber);
       try {
@@ -105,21 +141,39 @@ export async function detectPdfDocumentType(
         // OCR vùng tiêu đề phía trên; không OCR nội dung khám hay thông tin cá nhân.
         const result = await worker.recognize(canvas);
         const text = result?.data?.text || "";
-        const detected = detectDocumentTypeFromText(text);
+        const evidence = scoreDocumentTypeFromText(text);
+        adultScore += evidence.adultScore;
+        studentScore += evidence.studentScore;
+        titleScore = Math.max(titleScore, evidence.titleScore);
+        const evidenceMargin = Math.abs(evidence.adultScore - evidence.studentScore);
+        if (evidenceMargin > bestEvidenceMargin) {
+          bestEvidenceMargin = evidenceMargin;
+          bestEvidencePage = pageNumber;
+        }
         console.info("[KSK Document Type Detection]", {
           page: pageNumber,
-          detected,
-          titleWordCount: ["GIAY", "KHAM", "SUC", "KHOE"].filter(word =>
-            new Set(normalizeOcrText(text).split(/\s+/)).has(word)
-          ).length
+          pageDetected: evidence.docType,
+          adultScore: evidence.adultScore,
+          studentScore: evidence.studentScore,
+          titleWordCount: evidence.titleScore
         });
         if (onProgress) onProgress(pageNumber, pagesToCheck);
-        if (detected !== "UNKNOWN") return { docType: detected, evidencePage: pageNumber };
       } finally {
         page.cleanup();
       }
     }
-    return { docType: "UNKNOWN", evidencePage: null };
+    const totalMargin = Math.abs(adultScore - studentScore);
+    const docType = titleScore >= 2 && totalMargin >= 3 && Math.max(adultScore, studentScore) >= 5
+      ? (adultScore > studentScore ? "ADULT_18" : "STUDENT")
+      : "UNKNOWN";
+    console.info("[KSK Document Type Detection Summary]", {
+      docType,
+      adultScore,
+      studentScore,
+      titleScore,
+      evidencePage: bestEvidencePage
+    });
+    return { docType, evidencePage: docType === "UNKNOWN" ? null : bestEvidencePage };
   } finally {
     canvas.width = 0;
     canvas.height = 0;
