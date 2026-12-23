@@ -7,6 +7,12 @@ export const maxDuration = 300;
 // có thể được gọi lại nhiều lần trong cùng một invocation.
 const GEMINI_REQUEST_TIMEOUT_MS = 75_000;
 
+function safeDiagnosticMessage(value: unknown) {
+  return String(value ?? "Lỗi không xác định")
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
+    .slice(0, 500);
+}
+
 async function fetchGeminiWithTimeout(
   url: string,
   init: RequestInit,
@@ -24,6 +30,8 @@ async function fetchGeminiWithTimeout(
 export async function POST(req: Request) {
   // Endpoint không yêu cầu mật khẩu ứng dụng theo cấu hình sử dụng cá nhân.
   const routeStartedAt = Date.now();
+  let diagnosticModelId = "UNKNOWN";
+  let diagnosticModelName = "UNKNOWN";
   let requestPrepMs = 0;
   let geminiWaitMs = 0;
   let parseResultMs = 0;
@@ -73,7 +81,9 @@ export async function POST(req: Request) {
     // Lựa chọn API Key và Model tương ứng (Giữ nguyên mô hình AI theo cấu hình của bạn)
     const isModel2 = modelId === "MODEL_2";
     const apiKey = isModel2 ? process.env.GEMINI_API_KEY_2 : process.env.GEMINI_API_KEY_1;
-    const modelName = isModel2 ? "gemini-3.5-flash-lite" : "gemini-3.6-flash";
+    const modelName = isModel2 ? "gemini-3.5-flash-lite" : "gemini-3.1-flash-lite";
+    diagnosticModelId = modelId;
+    diagnosticModelName = modelName;
     const requestTimeoutMs = Number.isFinite(Number(internalTimeoutMs))
       ? Math.max(5_000, Math.min(GEMINI_REQUEST_TIMEOUT_MS, Number(internalTimeoutMs)))
       : GEMINI_REQUEST_TIMEOUT_MS;
@@ -162,7 +172,7 @@ Chỉ trả về JSON theo schema.`;
             dentalOtherDiseases: { type: "STRING" },
             prolongedSadnessAnxietyInsomniaNote: { type: "STRING" },
             abnormalBehaviorSelfHarmRiskNote: { type: "STRING" },
-            KET_LUAN_CHUNG: { type: "STRING" },
+            KET_LUAN_CHUNG: { type: "STRING", description: "Giữ nguyên nội dung kết luận; nếu có nhiều phát hiện độc lập, đặt mỗi phát hiện trên một dòng riêng bằng ký tự xuống dòng, không gộp thành một dòng." },
             MEDICAL_HISTORY_NOTE: { type: "STRING" },
             referToFacilityDetail: { type: "STRING" }
           },
@@ -301,8 +311,8 @@ NGUYÊN TẮC ĐỌC PHIẾU NGƯỜI LỚN VỚI BỐ CỤC KHÔNG ĐỒNG NH�
             BENH_KHAC_RANG_HAM_MAT: { type: "STRING", description: "Bệnh/kết luận khác thuộc Răng-Hàm-Mặt. Mã R36, R46 là mã răng, phải ghi thành Mất răng 36, răng 46; tuyệt đối không chuyển sang Mắt." },
             KHAM_RANG_HAM_MAT_PL: { type: "STRING", description: "Phân loại khám Răng-Hàm-Mặt 1-5, đọc đúng ô phân loại của chuyên khoa này." },
             PHAN_LOAI_SK: { type: "STRING", description: "Phân loại sức khỏe chung 1-5 theo kết luận và dấu/ô bác sĩ đánh dấu; không mặc định 1 nếu có phát hiện cụ thể." },
-            KET_LUAN_BENH: { type: "STRING", description: "Kết luận chung; đọc cả dấu mộc bình thường và mọi kết luận cụ thể/viết tay bổ sung. Không bỏ mất phát hiện bất thường nằm cạnh dấu mộc." },
-            CAC_BENH_TAT_NEU_CO: { type: "STRING", description: "Các bệnh/tật được ghi cụ thể; chuẩn hóa viết tắt theo đúng ngữ cảnh, giữ nguyên ý nghĩa y khoa." },
+            KET_LUAN_BENH: { type: "STRING", description: "Kết luận chung; đọc cả dấu mộc bình thường và mọi kết luận cụ thể/viết tay bổ sung. Không bỏ mất phát hiện bất thường nằm cạnh dấu mộc. Giữ nguyên nội dung; nếu có nhiều phát hiện độc lập, đặt mỗi phát hiện trên một dòng riêng bằng ký tự xuống dòng, không gộp thành một dòng." },
+            CAC_BENH_TAT_NEU_CO: { type: "STRING", description: "Các bệnh/tật được ghi cụ thể; chuẩn hóa viết tắt theo đúng ngữ cảnh, giữ nguyên ý nghĩa y khoa. Nếu có nhiều phát hiện độc lập, đặt mỗi phát hiện trên một dòng riêng bằng ký tự xuống dòng, không gộp thành một dòng." },
 
             // Tiền sử gia đình và tiền sử bản thân theo đúng biểu mẫu Excel.
             TSGD_MAC_BENH: { type: "STRING", description: "Gia đình có ai mắc các bệnh được liệt kê không; Có/Không" },
@@ -392,6 +402,16 @@ NGUYÊN TẮC ĐỌC PHIẾU NGƯỜI LỚN VỚI BỐ CỤC KHÔNG ĐỒNG NH�
       const retryableMessage = /high demand|resource exhausted|unavailable|temporarily|overloaded|try again/i.test(errorMessage);
       const retryable = retryableStatuses.has(upstreamStatus) || retryableMessage;
 
+      console.error("[KSK Gemini API Error]", {
+        modelId,
+        modelName,
+        httpStatus: response.status,
+        upstreamStatus,
+        retryable,
+        error: safeDiagnosticMessage(errorMessage),
+        elapsedMs: geminiWaitMs
+      });
+
       return NextResponse.json(
         { error: errorMessage, upstreamStatus, retryable },
         {
@@ -404,7 +424,18 @@ NGUYÊN TẮC ĐỌC PHIẾU NGƯỜI LỚN VỚI BỐ CỤC KHÔNG ĐỒNG NH�
 
     const parseStartedAt = Date.now();
     const textResult = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!textResult) throw new Error("AI không trả về kết quả hợp lệ.");
+    if (!textResult) {
+      console.error("[KSK Gemini Empty Candidate]", {
+        modelId,
+        modelName,
+        modelVersion: data?.modelVersion ?? null,
+        candidateCount: Array.isArray(data?.candidates) ? data.candidates.length : 0,
+        finishReason: data?.candidates?.[0]?.finishReason ?? null,
+        promptBlockReason: data?.promptFeedback?.blockReason ?? null,
+        elapsedMs: geminiWaitMs
+      });
+      throw new Error("AI không trả về kết quả hợp lệ.");
+    }
 
     const cleanJsonText = textResult.replace(/```json/g, "").replace(/```/g, "").trim();
     const rawPatients = JSON.parse(cleanJsonText);
@@ -770,10 +801,29 @@ console.log(
     }
 
     normalizationMs = Date.now() - normalizationStartedAt;
+    const fieldNonEmptyCounts: Record<string, number> = {};
+    for (const patient of cleanedPatients) {
+      for (const [key, value] of Object.entries(patient)) {
+        if (["segment_index", "page_start", "page_end"].includes(key)) continue;
+        if (value !== null && value !== undefined && String(value).trim() !== "") {
+          fieldNonEmptyCounts[key] = (fieldNonEmptyCounts[key] || 0) + 1;
+        }
+      }
+    }
+    const nonEmptyValueCount = Object.values(fieldNonEmptyCounts).reduce((sum, count) => sum + count, 0);
     const performanceMetrics = {
       modelId,
+      modelName,
+      modelVersion: data?.modelVersion ?? null,
       pages: requestPageCount,
+      rawPatients: Array.isArray(rawPatients) ? rawPatients.length : 0,
       patientsReturned: cleanedPatients.length,
+      candidateCount: Array.isArray(data?.candidates) ? data.candidates.length : 0,
+      finishReason: data?.candidates?.[0]?.finishReason ?? null,
+      promptBlockReason: data?.promptFeedback?.blockReason ?? null,
+      responseTextChars: textResult.length,
+      nonEmptyValueCount,
+      fieldNonEmptyCounts,
       requestPrepMs,
       geminiWaitMs,
       parseResultMs,
@@ -784,11 +834,20 @@ console.log(
     return NextResponse.json({ patients: cleanedPatients, performance: performanceMetrics });
   } catch (error: any) {
     const isTimeout = error?.name === "AbortError";
+    const errorMessage = safeDiagnosticMessage(error?.message || "Lỗi không xác định khi gọi Gemini.");
+    console.error("[KSK Extract Route Failure]", {
+      modelId: diagnosticModelId,
+      modelName: diagnosticModelName,
+      errorName: error?.name || "Error",
+      error: errorMessage,
+      timeout: isTimeout,
+      elapsedMs: Date.now() - routeStartedAt
+    });
     return NextResponse.json(
       {
         error: isTimeout
           ? "Gemini không trả kết quả trong thời gian cho phép."
-          : (error?.message || "Lỗi không xác định khi gọi Gemini."),
+          : errorMessage,
         retryable: isTimeout,
         upstreamStatus: isTimeout ? 504 : 500
       },

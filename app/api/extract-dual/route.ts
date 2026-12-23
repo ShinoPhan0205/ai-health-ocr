@@ -6,8 +6,15 @@ export const maxDuration = 300;
 type ModelId = "MODEL_1" | "MODEL_2";
 
 const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
-const MODEL_TOTAL_BUDGET_MS = 45_000;
-const PARTIAL_RESULT_GRACE_MS = 10_000;
+// Cho phép tối đa 3 lần gọi (mỗi lần tối đa 75 giây) và backoff,
+// nhưng chừa biên trước giới hạn 300 giây của invocation Vercel.
+const MODEL_TOTAL_BUDGET_MS = 240_000;
+
+function safeDiagnosticMessage(value: unknown) {
+  return String(value ?? "Lỗi không xác định")
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
+    .slice(0, 500);
+}
 
 const sleep = (milliseconds: number) =>
   new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -72,6 +79,16 @@ async function callModelWithRetry(
 
     lastData = data;
     lastStatus = Number(data?.upstreamStatus || response.status || 500);
+    console.warn("[KSK Model Attempt Failed]", {
+      modelId,
+      attempt,
+      maxAttempts,
+      httpStatus: response.status,
+      upstreamStatus: lastStatus,
+      retryable: isRetryableModelError(lastStatus, data),
+      error: safeDiagnosticMessage(data?.error),
+      elapsedMs: Date.now() - (deadline - MODEL_TOTAL_BUDGET_MS)
+    });
 
     if (!isRetryableModelError(lastStatus, data) || attempt === maxAttempts || Date.now() >= deadline) {
       break;
@@ -136,14 +153,24 @@ export async function POST(request: Request): Promise<NextResponse> {
     let model2Result: any;
     if (firstResult.result.ok) {
       const otherPromise = firstResult.modelId === "MODEL_1" ? model2Promise : model1Promise;
-      const otherResult = await Promise.race([
-        otherPromise.then(result => ({ result, timedOut: false })),
-        sleep(PARTIAL_RESULT_GRACE_MS).then(() => ({ result: null, timedOut: true }))
-      ]);
-      const other = otherResult.result || failedResult(
-        firstResult.modelId === "MODEL_1" ? "MODEL_2" : "MODEL_1",
-        "Model còn lại chưa trả kết quả trong thời gian chờ; đã trả partial từ model thành công."
-      );
+      const waitingModel = firstResult.modelId === "MODEL_1" ? "MODEL_2" : "MODEL_1";
+      const waitStartedAt = Date.now();
+      console.info("[KSK Waiting For Model Result]", {
+        completedModel: firstResult.modelId,
+        waitingModel,
+        maxWaitMs: MODEL_TOTAL_BUDGET_MS
+      });
+      // Chỉ kết luận model lỗi sau khi chính callModelWithRetry kết thúc.
+      // Tránh biến model chậm thành lỗi giả khi partial grace window vừa hết.
+      const other = await otherPromise;
+      console.info("[KSK Waited Model Completed]", {
+        modelId: waitingModel,
+        available: other.ok,
+        attempts: other.attempts,
+        status: other.status ?? 200,
+        waitMs: Date.now() - waitStartedAt,
+        error: other.ok ? null : safeDiagnosticMessage(other.data?.error)
+      });
       model1Result = firstResult.modelId === "MODEL_1" ? firstResult.result : other;
       model2Result = firstResult.modelId === "MODEL_2" ? firstResult.result : other;
     } else {
@@ -170,6 +197,25 @@ export async function POST(request: Request): Promise<NextResponse> {
       retryWaitMs: model2Result.totalWaitMs,
       error: model2Result.ok ? undefined : model2Result.data?.error
     };
+
+    for (const result of [model1Result, model2Result]) {
+      const model = result.modelId === "MODEL_1" ? model1 : model2;
+      console.info("[KSK Model Batch Result]", {
+        modelId: result.modelId,
+        available: result.ok,
+        attempts: result.attempts,
+        retryWaitMs: result.totalWaitMs,
+        status: result.status ?? 200,
+        error: result.ok ? null : safeDiagnosticMessage(result.data?.error),
+        modelName: model.performance?.modelName ?? null,
+        modelVersion: model.performance?.modelVersion ?? null,
+        patientCount: model.patients.length,
+        nonEmptyValueCount: model.performance?.nonEmptyValueCount ?? null,
+        fieldNonEmptyCounts: model.performance?.fieldNonEmptyCounts ?? null,
+        finishReason: model.performance?.finishReason ?? null,
+        promptBlockReason: model.performance?.promptBlockReason ?? null
+      });
+    }
 
     const failedModels = [model1Result, model2Result]
       .filter(result => !result.ok)

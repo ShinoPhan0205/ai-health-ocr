@@ -448,7 +448,7 @@ export default function OCRPage() {
   // --- 4. HÀM GỌI API ---
   async function fetchDualWithRetry(
     pages: ValidPage[],
-    retries = 2,
+    retries = 1,
     patientRanges?: Array<{ segment_index: number; page_start: number; page_end: number }>
   ): Promise<any> {
     const requestStartedAt = Date.now();
@@ -459,7 +459,7 @@ export default function OCRPage() {
         // Gửi ảnh một lần cho server. Server sẽ chạy M1 và M2 đồng thời phía server,
         // tránh nhân đôi request body base64 lớn từ browser lên Vercel.
         const controller = new AbortController();
-        const timeout = window.setTimeout(() => controller.abort(), 280_000);
+        const timeout = window.setTimeout(() => controller.abort(), 265_000);
         let res: Response;
         try {
           res = await fetch("/api/extract-dual", {
@@ -497,8 +497,13 @@ export default function OCRPage() {
           failedModels: Array.isArray(data.failedModels) ? data.failedModels : []
         };
       } catch (err: any) {
+        if (err?.name === "AbortError") {
+          throw new Error("Yêu cầu M1/M2 vượt quá thời gian chờ 265 giây; batch đã dừng để tránh gửi lại toàn bộ ảnh. Hãy kiểm tra Vercel Function Logs để xem model nào chưa hoàn tất hoặc lỗi gì.");
+        }
         const retryableStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
-        const canRetry = err?.status === undefined || retryableStatuses.has(err.status);
+        // API server đã retry riêng từng model; không gửi lại cả batch lớn từ browser
+        // nếu không có HTTP status retryable rõ ràng.
+        const canRetry = err?.status !== undefined && retryableStatuses.has(err.status);
         if (i === retries - 1 || !canRetry) throw err;
         console.warn(`Lần ${i + 1} lỗi khi gọi M1/M2, thử lại một lần...`);
         await new Promise(r => setTimeout(r, 2000));
@@ -524,6 +529,8 @@ export default function OCRPage() {
       const allM1Patients: any[] = [];
       const allM2Patients: any[] = [];
       let failedModels = new Set<string>();
+      const modelFailureDetails = new Set<string>();
+      const emptyModelResponses = new Set<string>();
       let adultRanges: Array<{ id: number; start: number; end: number }> = [];
       let skippedIncompleteNotice = "";
 
@@ -623,7 +630,7 @@ export default function OCRPage() {
           }, 5000);
           let dualResult: any;
           try {
-            dualResult = await fetchDualWithRetry(batchPages, 2, requestRanges);
+            dualResult = await fetchDualWithRetry(batchPages, 1, requestRanges);
           } finally {
             window.clearInterval(batchWaitTimer);
           }
@@ -632,7 +639,38 @@ export default function OCRPage() {
             res2,
             failedModels: batchFailedModels
           } = dualResult;
-          batchFailedModels.forEach((model: string) => failedModels.add(model));
+          batchFailedModels.forEach((model: string) => {
+            failedModels.add(model);
+            const result = model === "MODEL_1" ? res1 : res2;
+            const reason = String(result?.error || "Không có thông tin lỗi từ API").slice(0, 350);
+            modelFailureDetails.add(`${model} (đợt ${batchNumber}): ${reason}`);
+          });
+
+          for (const [modelName, result] of [["MODEL_1", res1], ["MODEL_2", res2]] as const) {
+            const metrics = result?.performance;
+            console.info("[KSK Browser Model Diagnostic]", {
+              batch: batchNumber,
+              modelId: modelName,
+              available: result?.available !== false,
+              attempts: result?.attempts ?? metrics?.attempts ?? null,
+              error: result?.error || null,
+              modelName: metrics?.modelName ?? null,
+              modelVersion: metrics?.modelVersion ?? null,
+              patientsReturned: metrics?.patientsReturned ?? result?.patients?.length ?? 0,
+              nonEmptyValueCount: metrics?.nonEmptyValueCount ?? null,
+              fieldNonEmptyCounts: metrics?.fieldNonEmptyCounts ?? null,
+              finishReason: metrics?.finishReason ?? null,
+              promptBlockReason: metrics?.promptBlockReason ?? null
+            });
+            if (
+              result?.available !== false &&
+              Array.isArray(result?.patients) &&
+              result.patients.length > 0 &&
+              metrics?.nonEmptyValueCount === 0
+            ) {
+              emptyModelResponses.add(`${modelName} (đợt ${batchNumber}): API trả hồ sơ nhưng tất cả trường dữ liệu rỗng`);
+            }
+          }
 
           console.info("[KSK Performance] Dual AI batch completed", {
             batch: batchNumber,
@@ -835,7 +873,11 @@ export default function OCRPage() {
       ]);
       console.groupEnd();
       const fullPipelineMs = uploadPreparationMsRef.current + aiRunTotalMs;
-      setStatus(`🎉 Hoàn tất ${allReconciledData.length} hồ sơ. AI: ${(aiRunTotalMs / 1000).toFixed(1)} giây; từ lúc tải PDF đến kết quả: ${(fullPipelineMs / 1000).toFixed(1)} giây. ${failedModels.size > 0 ? `Có lỗi tạm thời ở ${Array.from(failedModels).join(", ")}; các trường cần kiểm tra lại.` : needsReview ? `Có ${needsReview} hồ sơ cần kiểm tra do thiếu kết quả từ một model.` : "M1 và M2 đã được đối chiếu theo ranh giới MAIN_EXAM do KEY 3 xác nhận."}${skippedIncompleteNotice}`);
+      const diagnosticNotice = [
+        ...Array.from(modelFailureDetails),
+        ...Array.from(emptyModelResponses)
+      ].join(" | ");
+      setStatus(`🎉 Hoàn tất ${allReconciledData.length} hồ sơ. AI: ${(aiRunTotalMs / 1000).toFixed(1)} giây; từ lúc tải PDF đến kết quả: ${(fullPipelineMs / 1000).toFixed(1)} giây. ${diagnosticNotice ? `Cần kiểm tra: ${diagnosticNotice}` : needsReview ? `Có ${needsReview} hồ sơ cần kiểm tra do thiếu kết quả từ một model.` : "M1 và M2 đã được đối chiếu theo ranh giới MAIN_EXAM do KEY 3 xác nhận."}${skippedIncompleteNotice}`);
     } catch (error: any) {
       console.error(error);
       setStatus("❌ Lỗi: " + error.message);
