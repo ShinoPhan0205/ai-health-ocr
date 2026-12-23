@@ -73,7 +73,7 @@ export async function POST(req: Request) {
     // Lựa chọn API Key và Model tương ứng (Giữ nguyên mô hình AI theo cấu hình của bạn)
     const isModel2 = modelId === "MODEL_2";
     const apiKey = isModel2 ? process.env.GEMINI_API_KEY_2 : process.env.GEMINI_API_KEY_1;
-    const modelName = isModel2 ? "gemini-3.5-flash-lite" : "gemini-3.1-flash-lite";
+    const modelName = isModel2 ? "gemini-3.5-flash-lite" : "gemini-3.6-flash";
     const requestTimeoutMs = Number.isFinite(Number(internalTimeoutMs))
       ? Math.max(5_000, Math.min(GEMINI_REQUEST_TIMEOUT_MS, Number(internalTimeoutMs)))
       : GEMINI_REQUEST_TIMEOUT_MS;
