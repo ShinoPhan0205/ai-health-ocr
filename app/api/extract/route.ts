@@ -215,6 +215,10 @@ YÊU CẦU TRÍCH XUẤT VÀ ĐỌC KHÁM LÂM SÀNG:
   + Trường kết quả: "Hiện tại chưa phát hiện bất thường".
   + Trường phân loại tương ứng: "1".
 
+- KHAI TRIỂN CHỮ VIẾT TẮT "BT" - BẮT BUỘC: Khi chữ viết tay "BT" đọc được rõ và nằm trong ô kết quả khám, hiểu là "Bình thường" và ghi vào trường kết quả đúng chuyên khoa bằng câu đầy đủ "Hiện tại chưa phát hiện bất thường"; không để nguyên "BT" và không bỏ trống chỉ vì bác sĩ viết tắt. Nếu "BT" nằm cạnh nét gạch chéo/dấu nối, chỉ áp dụng cho dòng hoặc nhóm dòng mà vị trí nét bút xác nhận rõ ràng. Không lan kết quả BT sang chuyên khoa khác hoặc toàn bộ biểu mẫu khi phạm vi không chắc chắn.
+
+- CÁC CHỮ VIẾT TẮT Y KHOA KHÁC: Chỉ khai triển khi cách viết và ngữ cảnh chuyên khoa xác định rõ một nghĩa duy nhất; giữ nguyên chữ viết tắt nếu còn mơ hồ, không tự suy ra bệnh hoặc kết luận mới. Không để chữ viết tắt rõ nghĩa làm mất thông tin trong trường kết quả.
+
 - Phải đối chiếu vị trí thực tế của nét bút với từng dòng và từng chuyên khoa. Không được bỏ sót các dòng nằm trong phạm vi đánh dấu chỉ vì chúng không có chữ viết tay riêng.
 
 - ƯU TIÊN PHÁT HIỆN BẤT THƯỜNG CỤ THỂ: Nếu một dòng có nội dung bất thường riêng do bác sĩ ghi, ví dụ "hen suyễn" ở mục Hô hấp, phải giữ nguyên nội dung bất thường và phân loại thực tế của dòng đó. Không được ghi đè thành bình thường chỉ vì có nét gạch chéo đi qua khu vực này.
