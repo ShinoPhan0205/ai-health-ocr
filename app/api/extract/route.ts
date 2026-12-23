@@ -735,6 +735,40 @@ console.log(
       });
     }
 
+    // Không coi phản hồi rỗng/thiếu segment là thành công. Các bản ghi không có
+    // segment_index hợp lệ đã bị loại ở bước validation; nếu vẫn trả HTTP 200,
+    // extract-dual sẽ giữ model rỗng và giao diện dựng các trường trống.
+    if (Array.isArray(patientRanges)) {
+      const expectedSegments = patientRanges
+        .map((range: any) => Number(range.segment_index))
+        .filter((segment: number) => Number.isInteger(segment));
+      const returnedSegments = cleanedPatients
+        .map((patient: any) => Number(patient.segment_index))
+        .filter((segment: number) => Number.isInteger(segment));
+      const returnedSegmentSet = new Set(returnedSegments);
+      const missingSegments = expectedSegments.filter(segment => !returnedSegmentSet.has(segment));
+
+      if (cleanedPatients.length === 0 || missingSegments.length > 0) {
+        console.warn("[KSK Diagnostic] Incomplete model response", {
+          modelId,
+          expectedSegments,
+          returnedSegments,
+          missingSegments
+        });
+        return NextResponse.json(
+          {
+            error: "Model không trả đủ hồ sơ theo các segment đã yêu cầu.",
+            retryable: true,
+            upstreamStatus: 502,
+            expectedSegments,
+            returnedSegments,
+            missingSegments
+          },
+          { status: 502 }
+        );
+      }
+    }
+
     normalizationMs = Date.now() - normalizationStartedAt;
     const performanceMetrics = {
       modelId,

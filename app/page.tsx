@@ -804,12 +804,15 @@ export default function OCRPage() {
           const hasMissingModel = !group.a || !group.b;
           const hasAnyValue = Boolean(val1 || val2);
           const isSystemDefault = docType === "ADULT_18" && Boolean(hearingDefaults[key]);
-          const isAgreed = val1.toLowerCase() === val2.toLowerCase();
+          const hasAnyModelRecord = Boolean(group.a || group.b);
+          const isAgreed = hasAnyModelRecord && val1.toLowerCase() === val2.toLowerCase();
           patientReconciled[key] = {
             m1: val1,
             m2: val2,
             final: isAgreed ? val1 : (val1 || val2),
-            status: hasMissingModel && hasAnyValue && !isSystemDefault
+            status: !hasAnyModelRecord
+              ? "PARTIAL"
+              : hasMissingModel && hasAnyValue && !isSystemDefault
               ? "PARTIAL"
               : (isAgreed ? "AGREED" : "DISAGREED")
           };
