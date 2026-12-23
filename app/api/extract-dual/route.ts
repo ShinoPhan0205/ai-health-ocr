@@ -6,6 +6,8 @@ export const maxDuration = 300;
 type ModelId = "MODEL_1" | "MODEL_2";
 
 const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+const MODEL_TOTAL_BUDGET_MS = 45_000;
+const PARTIAL_RESULT_GRACE_MS = 10_000;
 
 const sleep = (milliseconds: number) =>
   new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -38,13 +40,22 @@ async function callModelWithRetry(
   let lastData: any = { error: `${modelId} không trả về kết quả.` };
   let lastStatus = 500;
   let totalWaitMs = 0;
+  let attempts = 0;
+  const deadline = Date.now() + MODEL_TOTAL_BUDGET_MS;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    attempts = attempt;
     const response = await extractSingleModel(
       new Request("http://internal.local/api/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, modelId })
+        body: JSON.stringify({
+          ...payload,
+          modelId,
+          internalTimeoutMs: remainingMs
+        })
       })
     );
     const data = await response.json();
@@ -62,14 +73,18 @@ async function callModelWithRetry(
     lastData = data;
     lastStatus = Number(data?.upstreamStatus || response.status || 500);
 
-    if (!isRetryableModelError(lastStatus, data) || attempt === maxAttempts) {
+    if (!isRetryableModelError(lastStatus, data) || attempt === maxAttempts || Date.now() >= deadline) {
       break;
     }
 
     const retryAfterMs = getRetryAfterMs(response);
     const exponentialMs = Math.min(16000, 1000 * (2 ** (attempt - 1)));
     const jitterMs = Math.floor(Math.random() * 1000);
-    const waitMs = Math.min(30000, retryAfterMs ?? exponentialMs + jitterMs);
+    const waitMs = Math.min(
+      30000,
+      retryAfterMs ?? exponentialMs + jitterMs,
+      Math.max(0, deadline - Date.now())
+    );
     totalWaitMs += waitMs;
     console.warn("[KSK Gemini Retry]", {
       modelId,
@@ -86,7 +101,7 @@ async function callModelWithRetry(
     ok: false,
     data: lastData,
     status: lastStatus,
-    attempts: maxAttempts,
+    attempts,
     totalWaitMs
   };
 }
@@ -99,10 +114,41 @@ export async function POST(request: Request): Promise<NextResponse> {
   try {
     const payload = await request.json();
 
-    const [model1Result, model2Result] = await Promise.all([
-      callModelWithRetry(payload, "MODEL_1"),
-      callModelWithRetry(payload, "MODEL_2")
+    const failedResult = (modelId: ModelId, message: string) => ({
+      modelId,
+      ok: false,
+      data: { error: message },
+      status: 504,
+      attempts: 0,
+      totalWaitMs: 0
+    });
+    const model1Promise = callModelWithRetry(payload, "MODEL_1")
+      .catch(error => failedResult("MODEL_1", error?.message || "MODEL_1 không trả về kết quả."));
+    const model2Promise = callModelWithRetry(payload, "MODEL_2")
+      .catch(error => failedResult("MODEL_2", error?.message || "MODEL_2 không trả về kết quả."));
+
+    const firstResult = await Promise.race([
+      model1Promise.then(result => ({ modelId: "MODEL_1" as ModelId, result })),
+      model2Promise.then(result => ({ modelId: "MODEL_2" as ModelId, result }))
     ]);
+
+    let model1Result: any;
+    let model2Result: any;
+    if (firstResult.result.ok) {
+      const otherPromise = firstResult.modelId === "MODEL_1" ? model2Promise : model1Promise;
+      const otherResult = await Promise.race([
+        otherPromise.then(result => ({ result, timedOut: false })),
+        sleep(PARTIAL_RESULT_GRACE_MS).then(() => ({ result: null, timedOut: true }))
+      ]);
+      const other = otherResult.result || failedResult(
+        firstResult.modelId === "MODEL_1" ? "MODEL_2" : "MODEL_1",
+        "Model còn lại chưa trả kết quả trong thời gian chờ; đã trả partial từ model thành công."
+      );
+      model1Result = firstResult.modelId === "MODEL_1" ? firstResult.result : other;
+      model2Result = firstResult.modelId === "MODEL_2" ? firstResult.result : other;
+    } else {
+      [model1Result, model2Result] = await Promise.all([model1Promise, model2Promise]);
+    }
 
     const model1 = {
       ...(model1Result.data || {}),

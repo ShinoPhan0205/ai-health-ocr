@@ -3,7 +3,9 @@ import { NextResponse } from "next/server";
 // Hobby + Fluid Compute: tối đa 300 giây cho mỗi invocation.
 export const maxDuration = 300;
 
-const GEMINI_REQUEST_TIMEOUT_MS = 90_000;
+// Phải thấp hơn đáng kể so với maxDuration của extract-dual vì một model
+// có thể được gọi lại nhiều lần trong cùng một invocation.
+const GEMINI_REQUEST_TIMEOUT_MS = 75_000;
 
 async function fetchGeminiWithTimeout(
   url: string,
@@ -30,7 +32,13 @@ export async function POST(req: Request) {
   try {
     const requestParseStartedAt = Date.now();
     // 1. NHẬN THÊM docType TỪ FRONTEND
-    const { pages, modelId, docType = "ADULT_18", patientRanges } = await req.json();
+    const {
+      pages,
+      modelId,
+      docType = "ADULT_18",
+      patientRanges,
+      internalTimeoutMs
+    } = await req.json();
     if (!Array.isArray(pages) || pages.length === 0 || pages.length > 15) {
       return NextResponse.json({ error: "Danh sách trang không hợp lệ (mỗi lô cần từ 1 đến 15 trang)." }, { status: 400 });
     }
@@ -66,6 +74,9 @@ export async function POST(req: Request) {
     const isModel2 = modelId === "MODEL_2";
     const apiKey = isModel2 ? process.env.GEMINI_API_KEY_2 : process.env.GEMINI_API_KEY_1;
     const modelName = isModel2 ? "gemini-3.5-flash-lite" : "gemini-3.1-flash-lite";
+    const requestTimeoutMs = Number.isFinite(Number(internalTimeoutMs))
+      ? Math.max(5_000, Math.min(GEMINI_REQUEST_TIMEOUT_MS, Number(internalTimeoutMs)))
+      : GEMINI_REQUEST_TIMEOUT_MS;
 
     if (!apiKey) {
       return NextResponse.json(
@@ -364,7 +375,8 @@ NGUYÊN TẮC ĐỌC PHIẾU NGƯỜI LỚN VỚI BỐ CỤC KHÔNG ĐỒNG NH�
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestBody)
-      }
+      },
+      requestTimeoutMs
     );
 
     const data = await response.json();
@@ -737,6 +749,16 @@ console.log(
     console.info("[KSK Performance] Extract API", performanceMetrics);
     return NextResponse.json({ patients: cleanedPatients, performance: performanceMetrics });
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    const isTimeout = error?.name === "AbortError";
+    return NextResponse.json(
+      {
+        error: isTimeout
+          ? "Gemini không trả kết quả trong thời gian cho phép."
+          : (error?.message || "Lỗi không xác định khi gọi Gemini."),
+        retryable: isTimeout,
+        upstreamStatus: isTimeout ? 504 : 500
+      },
+      { status: isTimeout ? 504 : 500 }
+    );
   }
 }
