@@ -798,14 +798,25 @@ export async function extractAndFilterPages(
 
         const image = new Image();
         image.src = validPage.displayBase64;
-
-        if (typeof image.decode === "function") {
-          await image.decode();
-        } else {
-          await new Promise<void>((resolve, reject) => {
-            image.onload = () => resolve();
-            image.onerror = () => reject(new Error("Không giải mã được ảnh trang PDF."));
-          });
+        const imageLoad = typeof image.decode === "function"
+          ? image.decode()
+          : new Promise<void>((resolve, reject) => {
+              image.onload = () => resolve();
+              image.onerror = () => reject(new Error("Không giải mã được ảnh trang PDF."));
+            });
+        let imageTimeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            imageLoad,
+            new Promise<never>((_, reject) => {
+              imageTimeout = setTimeout(
+                () => reject(new Error("Giải mã ảnh kết luận quá lâu; bỏ qua trang này để tiếp tục.")),
+                30_000
+              );
+            })
+          ]);
+        } finally {
+          if (imageTimeout) clearTimeout(imageTimeout);
         }
 
         // Giữ toàn bộ trang 0%-100%, chỉ thu nhỏ theo chiều rộng tối đa 1000px.

@@ -458,11 +458,19 @@ export default function OCRPage() {
       try {
         // Gửi ảnh một lần cho server. Server sẽ chạy M1 và M2 đồng thời phía server,
         // tránh nhân đôi request body base64 lớn từ browser lên Vercel.
-        const res = await fetch("/api/extract-dual", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ pages: aiPayload, docType, patientRanges }),
-        });
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 280_000);
+        let res: Response;
+        try {
+          res = await fetch("/api/extract-dual", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pages: aiPayload, docType, patientRanges }),
+            signal: controller.signal
+          });
+        } finally {
+          window.clearTimeout(timeout);
+        }
         const data = await res.json();
         if (!res.ok) {
           const error = new Error(
@@ -609,11 +617,21 @@ export default function OCRPage() {
 
           // Browser chỉ gửi một request body; /api/extract-dual chạy M1/M2
           // độc lập và đồng thời phía server.
+          const batchWaitTimer = window.setInterval(() => {
+            const elapsedSeconds = Math.floor((Date.now() - batchStartedAt) / 1000);
+            setStatus(`🧠 Đang chờ M1/M2 hoàn tất đợt ${batchNumber} (${elapsedSeconds}s) — ${batchRanges.length} hồ sơ, ${batchPages.length} trang...`);
+          }, 5000);
+          let dualResult: any;
+          try {
+            dualResult = await fetchDualWithRetry(batchPages, 2, requestRanges);
+          } finally {
+            window.clearInterval(batchWaitTimer);
+          }
           const {
             res1,
             res2,
             failedModels: batchFailedModels
-          } = await fetchDualWithRetry(batchPages, 2, requestRanges);
+          } = dualResult;
           batchFailedModels.forEach((model: string) => failedModels.add(model));
 
           console.info("[KSK Performance] Dual AI batch completed", {

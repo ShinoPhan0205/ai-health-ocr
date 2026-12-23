@@ -33,7 +33,7 @@ function getRetryAfterMs(response: Response) {
 async function callModelWithRetry(
   payload: any,
   modelId: ModelId,
-  maxAttempts = 4
+  maxAttempts = 3
 ) {
   let lastData: any = { error: `${modelId} không trả về kết quả.` };
   let lastStatus = 500;

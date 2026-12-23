@@ -3,6 +3,22 @@ import { NextResponse } from "next/server";
 // Hobby + Fluid Compute: tối đa 300 giây cho mỗi invocation.
 export const maxDuration = 300;
 
+const GEMINI_REQUEST_TIMEOUT_MS = 90_000;
+
+async function fetchGeminiWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = GEMINI_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function POST(req: Request) {
   // Endpoint không yêu cầu mật khẩu ứng dụng theo cấu hình sử dụng cá nhân.
   const routeStartedAt = Date.now();
@@ -342,7 +358,7 @@ NGUYÊN TẮC ĐỌC PHIẾU NGƯỜI LỚN VỚI BỐ CỤC KHÔNG ĐỒNG NH�
     };
 
     const geminiStartedAt = Date.now();
-    const response = await fetch(
+    const response = await fetchGeminiWithTimeout(
       `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`,
       {
         method: "POST",
