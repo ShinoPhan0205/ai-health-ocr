@@ -4,8 +4,14 @@ import { NextResponse } from "next/server";
 export const maxDuration = 300;
 
 const MODEL_NAME = "gemini-3.5-flash-lite";
+const FALLBACK_MODEL_NAME = "gemini-3.1-flash-lite";
 const MAX_PDF_BYTES = 50 * 1024 * 1024;
 const MAX_PDF_PAGES = 1000;
+
+function isQuotaExhaustion(status: number, data: any) {
+  const details = `${data?.error?.status || ""} ${data?.error?.message || ""}`;
+  return status === 429 || /RESOURCE_EXHAUSTED|quota(?:\s+|_).*?(?:exceed|exhaust)|rate limit/i.test(details);
+}
 
 type ExcludedPage = { page: number; type: "LAB" | "ATTACHMENT" };
 type PatientClassification = {
@@ -354,13 +360,16 @@ export async function POST(request: Request) {
     };
 
     const modelStartedAt = Date.now();
-    const modelResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent`, {
+    let modelName = MODEL_NAME;
+    let modelFallbackUsed = false;
+    const requestBodyHolder = { value: "" };
+    let modelResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent`, {
       method: "POST",
       headers: {
         "x-goog-api-key": apiKey,
         "Content-Type": "application/json"
       },
-      body: JSON.stringify({
+      body: (requestBodyHolder.value = JSON.stringify({
         contents: [{
           parts: [
             { text: docType === "ADULT_18"
@@ -381,10 +390,31 @@ BỔ SUNG NHẬN DIỆN PHIẾU NGƯỜI LỚN:
           responseMimeType: "application/json",
           responseSchema: schema
         }
-      })
+      }))
     });
-    const modelData = await modelResponse.json();
-    const geminiWaitMs = Date.now() - modelStartedAt;
+    let modelData = await modelResponse.json();
+    let geminiWaitMs = Date.now() - modelStartedAt;
+    if (isQuotaExhaustion(modelResponse.status, modelData)) {
+      console.warn("[KSK KEY3 Model Fallback] Quota/rate limit on primary model", {
+        primaryModelName: MODEL_NAME,
+        fallbackModelName: FALLBACK_MODEL_NAME,
+        httpStatus: modelResponse.status,
+        error: String(modelData?.error?.message || "").slice(0, 500)
+      });
+      modelName = FALLBACK_MODEL_NAME;
+      modelFallbackUsed = true;
+      const fallbackStartedAt = Date.now();
+      modelResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${FALLBACK_MODEL_NAME}:generateContent`, {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": apiKey,
+          "Content-Type": "application/json"
+        },
+        body: requestBodyHolder.value
+      });
+      modelData = await modelResponse.json();
+      geminiWaitMs += Date.now() - fallbackStartedAt;
+    }
     if (!modelResponse.ok || modelData?.error) {
       throw new Error(`Gemini KEY 3 lỗi (${modelResponse.status}): ${modelData?.error?.message || "Không nhận được phản hồi."}`);
     }
@@ -414,7 +444,9 @@ BỔ SUNG NHẬN DIỆN PHIẾU NGƯỜI LỚN:
     }
 
     const performance = {
-      model: MODEL_NAME,
+      model: modelName,
+      primaryModel: MODEL_NAME,
+      modelFallbackUsed,
       pdfBytes: pdfBytes.byteLength,
       totalPages,
       patientCount: validation.value.patients.length,
