@@ -7,11 +7,6 @@ export const maxDuration = 300;
 // có thể được gọi lại nhiều lần trong cùng một invocation.
 const GEMINI_REQUEST_TIMEOUT_MS = 75_000;
 
-function isQuotaExhaustion(status: number, data: any) {
-  const details = `${data?.error?.status || ""} ${data?.error?.message || ""}`;
-  return status === 429 || /RESOURCE_EXHAUSTED|quota(?:\s+|_).*?(?:exceed|exhaust)|rate limit/i.test(details);
-}
-
 function safeDiagnosticMessage(value: unknown) {
   return String(value ?? "Lỗi không xác định")
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
@@ -48,6 +43,7 @@ export async function POST(req: Request) {
     const {
       pages,
       modelId,
+      internalModelName,
       docType = "ADULT_18",
       patientRanges,
       internalTimeoutMs
@@ -87,9 +83,11 @@ export async function POST(req: Request) {
     const isModel2 = modelId === "MODEL_2";
     const apiKey = isModel2 ? process.env.GEMINI_API_KEY_2 : process.env.GEMINI_API_KEY_1;
     const primaryModelName = isModel2 ? "gemini-3.5-flash-lite" : "gemini-3.1-flash-lite";
-    const fallbackModelName = isModel2 ? "gemini-3.1-flash-lite" : "gemini-3.5-flash-lite";
-    let modelName = primaryModelName;
-    let modelFallbackUsed = false;
+    const alternateModelName = isModel2 ? "gemini-3.1-flash-lite" : "gemini-3.5-flash-lite";
+    const modelName = internalModelName === alternateModelName
+      ? alternateModelName
+      : primaryModelName;
+    const modelFallbackUsed = modelName !== primaryModelName;
     diagnosticModelId = modelId;
     diagnosticModelName = modelName;
     const requestTimeoutMs = Number.isFinite(Number(internalTimeoutMs))
@@ -390,39 +388,19 @@ NGUYÊN TẮC ĐỌC PHIẾU NGƯỜI LỚN VỚI BỐ CỤC KHÔNG ĐỒNG NH�
       ]
     };
 
-    const callGeminiModel = async (selectedModelName: string) => {
-      diagnosticModelName = selectedModelName;
-      const response = await fetchGeminiWithTimeout(
-        `https://generativelanguage.googleapis.com/v1beta/models/${selectedModelName}:generateContent?key=${apiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(requestBody)
-        },
-        requestTimeoutMs
-      );
-      return { response, data: await response.json() };
-    };
-
+    diagnosticModelName = modelName;
     const geminiStartedAt = Date.now();
-    let { response, data } = await callGeminiModel(primaryModelName);
+    const response = await fetchGeminiWithTimeout(
+      `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestBody)
+      },
+      requestTimeoutMs
+    );
+    const data = await response.json();
     geminiWaitMs = Date.now() - geminiStartedAt;
-    if (isQuotaExhaustion(response.status, data)) {
-      console.warn("[KSK Gemini Model Fallback] Quota/rate limit on primary model", {
-        modelId,
-        primaryModelName,
-        fallbackModelName,
-        httpStatus: response.status,
-        error: safeDiagnosticMessage(data?.error?.message)
-      });
-      modelName = fallbackModelName;
-      modelFallbackUsed = true;
-      const fallbackStartedAt = Date.now();
-      const fallbackResult = await callGeminiModel(fallbackModelName);
-      geminiWaitMs += Date.now() - fallbackStartedAt;
-      response = fallbackResult.response;
-      data = fallbackResult.data;
-    }
 
     // Giữ lại mã lỗi gốc của Gemini để endpoint dual có thể retry đúng
     // model bị quá tải mà không gọi lại model đã thành công.

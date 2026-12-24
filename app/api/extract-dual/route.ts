@@ -8,7 +8,26 @@ type ModelId = "MODEL_1" | "MODEL_2";
 const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
 // Cho phép tối đa 3 lần gọi (mỗi lần tối đa 75 giây) và backoff,
 // nhưng chừa biên trước giới hạn 300 giây của invocation Vercel.
-const MODEL_TOTAL_BUDGET_MS = 240_000;
+const MODEL_TOTAL_BUDGET_MS = 200_000;
+const REASSIGNMENT_TIMEOUT_MS = 75_000;
+
+function primaryModelName(modelId: ModelId) {
+  return modelId === "MODEL_1" ? "gemini-3.1-flash-lite" : "gemini-3.5-flash-lite";
+}
+
+function alternateModelName(modelId: ModelId) {
+  return modelId === "MODEL_1" ? "gemini-3.5-flash-lite" : "gemini-3.1-flash-lite";
+}
+
+function actualModelName(result: any) {
+  return result?.data?.performance?.modelName || result?.modelName || null;
+}
+
+function isQuotaExhaustionResult(result: any) {
+  const message = String(result?.data?.error || "");
+  return Number(result?.status || result?.data?.upstreamStatus) === 429 ||
+    /RESOURCE_EXHAUSTED|quota(?:\s+|_).*?(?:exceed|exhaust)|rate limit/i.test(message);
+}
 
 function safeDiagnosticMessage(value: unknown) {
   return String(value ?? "Lỗi không xác định")
@@ -42,13 +61,16 @@ function getRetryAfterMs(response: Response) {
 async function callModelWithRetry(
   payload: any,
   modelId: ModelId,
-  maxAttempts = 3
+  selectedModelName = primaryModelName(modelId),
+  maxAttempts = 3,
+  totalBudgetMs = MODEL_TOTAL_BUDGET_MS
 ) {
   let lastData: any = { error: `${modelId} không trả về kết quả.` };
   let lastStatus = 500;
   let totalWaitMs = 0;
   let attempts = 0;
-  const deadline = Date.now() + MODEL_TOTAL_BUDGET_MS;
+  const startedAt = Date.now();
+  const deadline = startedAt + totalBudgetMs;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const remainingMs = deadline - Date.now();
@@ -61,6 +83,7 @@ async function callModelWithRetry(
         body: JSON.stringify({
           ...payload,
           modelId,
+          internalModelName: selectedModelName,
           internalTimeoutMs: remainingMs
         })
       })
@@ -70,6 +93,7 @@ async function callModelWithRetry(
     if (response.ok) {
       return {
         modelId,
+        modelName: selectedModelName,
         ok: true,
         data,
         attempts: attempt,
@@ -87,7 +111,7 @@ async function callModelWithRetry(
       upstreamStatus: lastStatus,
       retryable: isRetryableModelError(lastStatus, data),
       error: safeDiagnosticMessage(data?.error),
-      elapsedMs: Date.now() - (deadline - MODEL_TOTAL_BUDGET_MS)
+      elapsedMs: Date.now() - startedAt
     });
 
     if (!isRetryableModelError(lastStatus, data) || attempt === maxAttempts || Date.now() >= deadline) {
@@ -115,6 +139,7 @@ async function callModelWithRetry(
 
   return {
     modelId,
+    modelName: selectedModelName,
     ok: false,
     data: lastData,
     status: lastStatus,
@@ -175,6 +200,65 @@ export async function POST(request: Request): Promise<NextResponse> {
       model2Result = firstResult.modelId === "MODEL_2" ? firstResult.result : other;
     } else {
       [model1Result, model2Result] = await Promise.all([model1Promise, model2Promise]);
+    }
+
+    if (isQuotaExhaustionResult(model1Result) || isQuotaExhaustionResult(model2Result)) {
+      const initialModel1Result = model1Result;
+      const initialModel2Result = model2Result;
+      console.warn("[KSK Model Pair Reassignment] Quota detected; trying the swapped distinct pair", {
+        model1: { selected: primaryModelName("MODEL_1"), quota: isQuotaExhaustionResult(initialModel1Result) },
+        model2: { selected: primaryModelName("MODEL_2"), quota: isQuotaExhaustionResult(initialModel2Result) }
+      });
+
+      const [alternateModel1Result, alternateModel2Result] = await Promise.all([
+        callModelWithRetry(payload, "MODEL_1", alternateModelName("MODEL_1"), 1, REASSIGNMENT_TIMEOUT_MS)
+          .catch(error => failedResult("MODEL_1", error?.message || "MODEL_1 fallback không trả về kết quả.")),
+        callModelWithRetry(payload, "MODEL_2", alternateModelName("MODEL_2"), 1, REASSIGNMENT_TIMEOUT_MS)
+          .catch(error => failedResult("MODEL_2", error?.message || "MODEL_2 fallback không trả về kết quả."))
+      ]);
+
+      const model1Candidates = [initialModel1Result, alternateModel1Result].filter(result => result.ok);
+      const model2Candidates = [initialModel2Result, alternateModel2Result].filter(result => result.ok);
+      const distinctPairs = model1Candidates.flatMap(model1Candidate =>
+        model2Candidates
+          .filter(model2Candidate => actualModelName(model1Candidate) !== actualModelName(model2Candidate))
+          .map(model2Candidate => ({ model1Candidate, model2Candidate }))
+      );
+
+      if (distinctPairs.length > 0) {
+        distinctPairs.sort((left, right) => {
+          const leftReassignments = Number(left.model1Candidate === alternateModel1Result) + Number(left.model2Candidate === alternateModel2Result);
+          const rightReassignments = Number(right.model1Candidate === alternateModel1Result) + Number(right.model2Candidate === alternateModel2Result);
+          return leftReassignments - rightReassignments;
+        });
+        model1Result = distinctPairs[0].model1Candidate;
+        model2Result = distinctPairs[0].model2Candidate;
+      } else {
+        const successfulCandidates = [
+          ...model1Candidates.map(result => ({ modelId: "MODEL_1" as ModelId, result, reassigned: result === alternateModel1Result })),
+          ...model2Candidates.map(result => ({ modelId: "MODEL_2" as ModelId, result, reassigned: result === alternateModel2Result }))
+        ].sort((left, right) => Number(left.reassigned) - Number(right.reassigned));
+        const onlySafeSuccess = successfulCandidates[0];
+        if (onlySafeSuccess?.modelId === "MODEL_1") {
+          model1Result = onlySafeSuccess.result;
+          model2Result = failedResult("MODEL_2", "Không dùng kết quả trùng model với MODEL_1; giữ cặp model khác nhau để đối chiếu.");
+        } else if (onlySafeSuccess?.modelId === "MODEL_2") {
+          model1Result = failedResult("MODEL_1", "Không dùng kết quả trùng model với MODEL_2; giữ cặp model khác nhau để đối chiếu.");
+          model2Result = onlySafeSuccess.result;
+        }
+      }
+    }
+
+    if (
+      model1Result.ok &&
+      model2Result.ok &&
+      actualModelName(model1Result) &&
+      actualModelName(model1Result) === actualModelName(model2Result)
+    ) {
+      console.error("[KSK Model Pair Safety] Refusing to return two results from the same model", {
+        modelName: actualModelName(model1Result)
+      });
+      model2Result = failedResult("MODEL_2", "Hai model đang trùng model; đã bỏ kết quả MODEL_2 để không tạo đối chiếu giả.");
     }
 
     const model1 = {
