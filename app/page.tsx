@@ -118,6 +118,7 @@ export default function OCRPage() {
   const [reconciledData, setReconciledData] = useState<PatientData[]>([]);
   const [docType, setDocType] = useState("ADULT_18");
   const [pendingDocFile, setPendingDocFile] = useState<File | null>(null);
+  const [sourcePdfFileName, setSourcePdfFileName] = useState("");
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState("");
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
@@ -216,6 +217,8 @@ export default function OCRPage() {
 
         const savedDocType = await get("saved_doc_type");
         if (savedDocType === "ADULT_18" || savedDocType === "STUDENT") setDocType(savedDocType);
+        const savedSourcePdfFileName = await get("saved_source_pdf_file_name");
+        if (typeof savedSourcePdfFileName === "string") setSourcePdfFileName(savedSourcePdfFileName);
         const savedClassification = await get(
           savedDocType === "STUDENT" ? "saved_student_classification" : "saved_adult_classification"
         );
@@ -278,6 +281,7 @@ export default function OCRPage() {
       throw new Error("Loại hồ sơ không hợp lệ. Vui lòng chọn lại Hồ sơ người lớn hoặc Hồ sơ học sinh.");
     }
     setDocType(selectedDocType);
+    setSourcePdfFileName(file.name);
     setPendingDocFile(null);
     const uploadStartedAt = Date.now();
     let completedClassification: any = null;
@@ -295,7 +299,8 @@ export default function OCRPage() {
         del("saved_reconciled_data"),
         del("saved_adult_classification"),
         del("saved_student_classification"),
-        del("saved_doc_type")
+        del("saved_doc_type"),
+        set("saved_source_pdf_file_name", file.name)
       ]);
 
       let flatPages: ValidPage[] = [];
@@ -1028,6 +1033,11 @@ async function exportToExcel() {
     return `${getPart("year")}-${getPart("month")}-${getPart("day")}`;
   };
 
+  const getOutputFileName = (fallbackName: string) => {
+    const sourceBaseName = sourcePdfFileName.trim().replace(/\.pdf$/i, "");
+    return sourceBaseName ? `${sourceBaseName}.xlsx` : fallbackName;
+  };
+
   try {
     const ExcelJSModule: any = await import("exceljs");
     const ExcelJS = ExcelJSModule.default || ExcelJSModule;
@@ -1403,7 +1413,7 @@ async function exportToExcel() {
       );
 
       const fileBaseName = workplace || "Ho_so_kham_suc_khoe";
-      const fileName = `${fileBaseName}_${getDateString()}.xlsx`;
+      const fileName = getOutputFileName(`${fileBaseName}_${getDateString()}.xlsx`);
 
       downloadWorkbook(outputBuffer, fileName);
 
@@ -1498,8 +1508,9 @@ async function exportToExcel() {
       cellStyles: true
     });
 
-    const fileName =
-      `Ho_so_kham_suc_khoe_hoc_sinh_${getDateString()}.xlsx`;
+    const fileName = getOutputFileName(
+      `Ho_so_kham_suc_khoe_hoc_sinh_${getDateString()}.xlsx`
+    );
 
     downloadWorkbook(outputBuffer, fileName);
 
