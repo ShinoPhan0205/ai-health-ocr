@@ -203,7 +203,8 @@ YÊU CẦU TRÍCH XUẤT VÀ ĐỌC KHÁM LÂM SÀNG:
 9. ĐỌC DẤU MỘC VÀ KẾT LUẬN THEO TỪNG CHUYÊN KHOA: phân biệt câu đóng dấu/in sẵn “HIỆN TẠI CHƯA PHÁT HIỆN BẤT THƯỜNG” với phần bác sĩ ghi thêm bằng tay hoặc đánh dấu khác. Nếu chỉ có dấu bình thường và không có kết luận bất thường bổ sung, ghi kết quả là “Hiện tại chưa phát hiện bất thường” và phân loại 1. Nếu có bất kỳ kết luận cụ thể nào khác dấu mộc (ví dụ tật khúc xạ, mất răng, tổn thương hoặc bệnh lý), phải ghi nhận kết luận đó; không được bỏ qua để giữ câu dấu mộc, cũng không tự động gán phân loại 1.
 10. Với từng chuyên khoa, đọc số phân loại đúng ở ô/cột phân loại tương ứng của chính chuyên khoa đó (mã 1–5). Không lấy phân loại của chuyên khoa khác hoặc một số 1 đóng sẵn ở vị trí khác. Nếu có kết luận bất thường nhưng không đọc chắc được số phân loại thì để trống phân loại, không đoán.
 11. PHÂN LOẠI SỨC KHỎE CHUNG: đọc dấu/kết luận chung và số phân loại chung trên biểu mẫu. Chỉ đặt phân loại 1 khi kết luận chung thực sự chỉ là bình thường/chưa phát hiện bất thường và không có phát hiện cụ thể bổ sung. Nếu có phát hiện cụ thể thì phải đọc phân loại chung thực tế; không tự gán 1.
-12. GIẢI NGHĨA CHỮ VIẾT TẮT THEO NGỮ CẢNH Y KHOA VÀ CHUYÊN KHOA. Không chép máy móc chữ viết tắt nếu ý nghĩa rõ ràng. Ví dụ trong mục Răng-Hàm-Mặt, “Mất R36, R46” phải chuẩn hóa thành “Mất răng 36, răng 46”; R36/R46 là ký hiệu răng theo sơ đồ nha khoa, tuyệt đối không phải bệnh về mắt. Không đưa mã răng Rxx hoặc nội dung mất răng vào BENH_KHAC_MAT/KHAM_MAT_PL. Các nội dung về mắt như tật khúc xạ phải nằm ở BENH_KHAC_MAT; nội dung răng-hàm-mặt phải nằm ở HAM_TREN, HAM_DUOI hoặc BENH_KHAC_RANG_HAM_MAT tùy vị trí ghi trên biểu mẫu.
+12. GIẢI NGHĨA CHỮ VIẾT TẮT THEO NGỮ CẢNH Y KHOA VÀ CHUYÊN KHOA. Không chép máy móc chữ viết tắt nếu ý nghĩa rõ ràng. Ví dụ trong mục Răng-Hàm-Mặt, “Mất R36, R46” phải chuẩn hóa thành “Mất răng 36, răng 46”; R36/R46 là ký hiệu răng theo sơ đồ nha khoa, tuyệt đối không phải bệnh về mắt. Không đưa mã răng Rxx hoặc nội dung răng vào BENH_KHAC_MAT/KHAM_MAT_PL. Các nội dung về mắt như tật khúc xạ phải nằm ở BENH_KHAC_MAT; nội dung răng-hàm-mặt phải nằm ở HAM_TREN, HAM_DUOI hoặc BENH_KHAC_RANG_HAM_MAT tùy vị trí ghi trên biểu mẫu.
+17. RĂNG-HÀM-MẶT - ĐỌC ĐẦY ĐỦ TỪNG PHÁT HIỆN VÀ TẤT CẢ MÃ RĂNG: đọc kỹ các dòng Hàm trên, Hàm dưới, Bệnh khác và kết luận Răng-Hàm-Mặt. Chép đủ mọi tình trạng nhìn thấy, gồm nhưng không giới hạn: mất răng, chân răng/chân, sâu răng, răng lung lay, viêm/nha chu và các ghi chú khác. Không rút gọn chỉ còn “mất răng” nếu phiếu ghi tình trạng khác. Nếu một phát hiện liệt kê nhiều số răng, phải giữ TẤT CẢ số theo đúng thứ tự (ví dụ “Chân răng 16, 25, 26, 45” phải giữ đủ 16, 25, 26, 45); không chỉ lấy số đầu/cuối, không gộp các tình trạng khác nhau vào cùng một nhãn chẩn đoán. Giữ đúng vị trí trường, không tự suy diễn loại bệnh hoặc thêm mã răng không nhìn thấy.
 13. Khi chuẩn hóa chữ viết tắt, phải giữ nguyên ý nghĩa lâm sàng, vị trí giải phẫu, bên trái/phải và mã răng. Chỉ khai triển khi ngữ cảnh đủ rõ; không tự suy diễn chẩn đoán hoặc thêm bệnh không có trên ảnh.
 14. Bốn trường thính lực TAI_TRAI_NOI_THUONG, TAI_PHAI_NOI_THUONG, TAI_TRAI_NOI_THAM, TAI_PHAI_NOI_THAM sẽ do hệ thống áp dụng mặc định sau trích xuất; không tự suy đoán các giá trị này từ số OCR nhầm.
 15. Chỉ điền MA_CSKCB, MA_GTIN_CSKCB, NGAY_VAO khi đọc được từ hồ sơ.
@@ -316,9 +317,9 @@ NGUYÊN TẮC ĐỌC PHIẾU NGƯỜI LỚN VỚI BỐ CỤC KHÔNG ĐỒNG NH�
             TAI_PHAI_NOI_THAM: { type: "STRING" },
             BENH_KHAC_TAI_MUI_HONG: { type: "STRING" },
             KHAM_TAI_MUI_HONG_PL: { type: "STRING" },
-            HAM_TREN: { type: "STRING", description: "Kết quả khám hàm trên thuộc chuyên khoa Răng-Hàm-Mặt." },
-            HAM_DUOI: { type: "STRING", description: "Kết quả khám hàm dưới thuộc chuyên khoa Răng-Hàm-Mặt." },
-            BENH_KHAC_RANG_HAM_MAT: { type: "STRING", description: "Bệnh/kết luận khác thuộc Răng-Hàm-Mặt. Mã R36, R46 là mã răng, phải ghi thành Mất răng 36, răng 46; tuyệt đối không chuyển sang Mắt." },
+            HAM_TREN: { type: "STRING", description: "Kết quả khám hàm trên thuộc chuyên khoa Răng-Hàm-Mặt. Chép đủ mọi phát hiện và tất cả số răng theo đúng thứ tự; phân biệt rõ chân răng, sâu răng, mất răng và các tình trạng khác, không rút gọn thành một chẩn đoán." },
+            HAM_DUOI: { type: "STRING", description: "Kết quả khám hàm dưới thuộc chuyên khoa Răng-Hàm-Mặt. Chép đủ mọi phát hiện và tất cả số răng theo đúng thứ tự; phân biệt rõ chân răng, sâu răng, mất răng và các tình trạng khác, không rút gọn thành một chẩn đoán." },
+            BENH_KHAC_RANG_HAM_MAT: { type: "STRING", description: "Bệnh/kết luận khác thuộc Răng-Hàm-Mặt. Giữ đầy đủ mọi loại tình trạng và tất cả mã/số răng theo đúng thứ tự; R36/R46 là ký hiệu răng và chỉ chuyển thành 'răng 36/răng 46', không tự kết luận là mất răng nếu phiếu không ghi mất." },
             KHAM_RANG_HAM_MAT_PL: { type: "STRING", description: "Phân loại khám Răng-Hàm-Mặt 1-5, đọc đúng ô phân loại của chuyên khoa này." },
             PHAN_LOAI_SK: { type: "STRING", description: "Phân loại sức khỏe chung 1-5 theo kết luận và dấu/ô bác sĩ đánh dấu; không mặc định 1 nếu có phát hiện cụ thể." },
             KET_LUAN_BENH: { type: "STRING", description: "Kết luận chung; đọc cả dấu mộc bình thường và mọi kết luận cụ thể/viết tay bổ sung. Không bỏ mất phát hiện bất thường nằm cạnh dấu mộc. Giữ nguyên nội dung; nếu có nhiều phát hiện độc lập, đặt mỗi phát hiện trên một dòng riêng bằng ký tự xuống dòng, không gộp thành một dòng." },
@@ -675,13 +676,13 @@ console.log(
           const spelledMatches = Array.from(text.matchAll(/\brăng\s*([1-4][1-8])\b/gi), match => match[1]);
           return Array.from(new Set([...codeMatches, ...spelledMatches]));
         };
-        const formatMissingTeeth = (codes: string[]) =>
-          codes.length ? `Mất răng ${codes.join(", răng ")}` : "";
         const canonicalizeDentalText = (value: any) => {
           const text = String(value ?? "").trim();
-          const codes = extractToothCodes(text);
-          if (!codes.length) return text;
-          return formatMissingTeeth(codes);
+          return text
+            .replace(/\brăng\s*R\s*([1-4][1-8])\b/gi, "răng $1")
+            .replace(/\bR\s*([1-4][1-8])\b/gi, "răng $1")
+            .replace(/\brăng\s+răng\s+/gi, "răng ")
+            .replace(/,[\t ]*/g, ", ");
         };
         ["HAM_TREN", "HAM_DUOI", "BENH_KHAC_RANG_HAM_MAT"].forEach(key => {
           p[key] = canonicalizeDentalText(p[key]);
@@ -692,15 +693,18 @@ console.log(
         const eyeFinding = String(p["BENH_KHAC_MAT"] ?? "").trim();
         const eyeToothCodes = extractToothCodes(eyeFinding);
         if (eyeToothCodes.length) {
-          const withoutDentalPart = eyeFinding
-            .replace(/(?:mắt|mất)?\s*R\s*[1-4][1-8](?:\s*(?:(?:,|;|và|&|\/)\s*)?R\s*[1-4][1-8])*/gi, " ")
-            .replace(/(?:mất\s*)?răng\s*[1-4][1-8](?:\s*(?:(?:,|;|và|&|\/)\s*)?(?:răng\s*)?[1-4][1-8])*/gi, " ")
-            .replace(/\s+/g, " ").replace(/^[,;\s]+|[,;\s]+$/g, "").trim();
-          p["BENH_KHAC_MAT"] = withoutDentalPart;
+          const eyeChunks = eyeFinding.split(/[;\n]+/).map((part: string) => part.trim()).filter(Boolean);
+          const dentalChunks = eyeChunks
+            .filter((part: string) => extractToothCodes(part).length > 0)
+            .map((part: string) => canonicalizeDentalText(part)
+              .replace(/^mắt(?=\s+răng\b)/i, "Mất"));
+          p["BENH_KHAC_MAT"] = eyeChunks
+            .filter((part: string) => extractToothCodes(part).length === 0)
+            .join("; ");
           const dentalText = String(p["BENH_KHAC_RANG_HAM_MAT"] ?? "").trim();
-          const existingCodes = extractToothCodes(dentalText);
-          const mergedCodes = Array.from(new Set([...existingCodes, ...eyeToothCodes]));
-          p["BENH_KHAC_RANG_HAM_MAT"] = formatMissingTeeth(mergedCodes) || canonicalizeDentalText(dentalText);
+          p["BENH_KHAC_RANG_HAM_MAT"] = canonicalizeDentalText(
+            [dentalText, ...dentalChunks].filter(Boolean).join("; ")
+          );
         }
 
         // Giữ các mặc định "Không" của mẫu cho câu hỏi tiền sử Có/Không.
