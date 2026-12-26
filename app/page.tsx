@@ -919,9 +919,24 @@ export default function OCRPage() {
   }
 
   // --- 6. CÁC HÀM TIỆN ÍCH KHÁC ---
+  function buildSequentialMedicalVisitNumbers(firstValue: string, count: number) {
+    const normalized = String(firstValue ?? "").trim();
+    const match = normalized.match(/^(\d+)(.*)$/);
+    if (!match || count <= 0) return null;
+
+    const [, numericPart, suffix] = match;
+    const startNumber = Number(numericPart);
+    if (!Number.isSafeInteger(startNumber)) return null;
+
+    return Array.from({ length: count }, (_, index) => {
+      const nextNumber = String(startNumber + index).padStart(numericPart.length, "0");
+      return `${nextNumber}${suffix}`;
+    });
+  }
+
   function handleFieldChange(key: string, newValue: string) {
-    setReconciledData(previous =>
-      previous.map((patient, index) => {
+    setReconciledData(previous => {
+      const updated = previous.map((patient, index) => {
         if (index !== patientIndex) return patient;
 
         const currentField = patient[key] || {
@@ -939,8 +954,40 @@ export default function OCRPage() {
             status: "AGREED" as const
           }
         };
-      })
-    );
+      });
+
+      // Khi sửa Số khám bệnh của hồ sơ đầu tiên, sinh lại dãy số cho các hồ sơ sau.
+      // Chỉ áp dụng khi phần đầu là một chuỗi số liên tục; mã phía sau được giữ nguyên.
+      if (key === "SO_KHAM_BENH" && patientIndex === 0) {
+        const sequentialNumbers = buildSequentialMedicalVisitNumbers(newValue, updated.length);
+        if (sequentialNumbers) {
+          return updated.map((patient, index) => {
+            if (index === 0) return patient;
+
+            const currentField = patient.SO_KHAM_BENH || {
+              m1: "",
+              m2: "",
+              final: "",
+              status: "DISAGREED" as const
+            };
+            const generatedValue = sequentialNumbers[index];
+
+            return {
+              ...patient,
+              SO_KHAM_BENH: {
+                ...currentField,
+                m1: generatedValue,
+                m2: generatedValue,
+                final: generatedValue,
+                status: "AGREED" as const
+              }
+            };
+          });
+        }
+      }
+
+      return updated;
+    });
   }
 
   const totalConflicts = useMemo(() => {
