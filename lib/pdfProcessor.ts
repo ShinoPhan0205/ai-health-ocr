@@ -52,6 +52,8 @@ interface DocumentTypeEvidence {
   adultScore: number;
   studentScore: number;
   titleScore: number;
+  adultStrongSignal: boolean;
+  studentStrongSignal: boolean;
 }
 
 function scoreDocumentTypeFromText(text: string): DocumentTypeEvidence {
@@ -69,15 +71,17 @@ function scoreDocumentTypeFromText(text: string): DocumentTypeEvidence {
   const hasEnough = has("DU", "DU", "DU");
   const hasAbove = has("TRO", "TR0", "LEN", "LÊN");
 
+  const hasAdultAgeHeading = has("NGUOI") && hasEighteen && hasAbove && (has("TUOI") || hasFrom);
+  const hasStudentAgeHeading = hasUnder && hasEighteen && (hasSix || has("DEN") || hasAge);
+
   let studentScore = 0;
   let adultScore = 0;
 
   // Các dấu hiệu đặc trưng của tiêu đề học sinh.
-  if (hasUnder && hasEighteen) studentScore += 6;
-  if (hasUnder && hasEighteen && (hasSix || has("DEN") || hasAge)) studentScore += 3;
+  if (hasUnder && hasEighteen) studentScore += 4;
+  if (hasStudentAgeHeading) studentScore += 4;
   if (has("HOC") && has("SINH")) studentScore += 4;
-  else if (has("HOC") || has("SINH")) studentScore += 1;
-  if (has("TRUONG") || has("LOP")) studentScore += 1;
+  if (has("TRUONG") || has("LOP")) studentScore += 2;
 
   // Các dấu hiệu đặc trưng của tiêu đề người lớn.
   if (hasEighteen && hasAbove) adultScore += 6;
@@ -85,17 +89,26 @@ function scoreDocumentTypeFromText(text: string): DocumentTypeEvidence {
   if (has("NGUOI") && hasEighteen && hasAbove) adultScore += 2;
   if (hasEighteen && !hasUnder && (hasFrom || hasAbove)) adultScore += 1;
 
+  // Cụm tiêu đề đầy đủ mạnh hơn một token OCR đơn lẻ.
+  // Bảo vệ trường hợp “ĐỦ 18 TUỔI TRỞ LÊN” bị OCR nhầm thành “DƯỚI”.
+  if (hasAdultAgeHeading) adultScore += 20;
+  if (hasStudentAgeHeading && has("NGUOI")) studentScore += 8;
+
   // Dấu hiệu đối nghịch giúp giảm nhầm lẫn khi OCR đọc sót một phần tiêu đề.
-  if (hasUnder) adultScore = Math.max(0, adultScore - 4);
-  if (hasAbove && !hasUnder) studentScore = Math.max(0, studentScore - 2);
+  if (hasUnder && !hasAdultAgeHeading) adultScore = Math.max(0, adultScore - 4);
+  if (hasAbove && !hasUnder && !hasStudentAgeHeading) studentScore = Math.max(0, studentScore - 2);
 
   const margin = Math.abs(adultScore - studentScore);
   const hasStrongRangeSignal = margin >= 2 && Math.max(adultScore, studentScore) >= 4;
-  const docType = hasStrongRangeSignal && (titleScore >= 1 || Math.max(adultScore, studentScore) >= 8)
-    ? (adultScore > studentScore ? "ADULT_18" : "STUDENT")
-    : "UNKNOWN";
+  const docType = hasAdultAgeHeading
+    ? "ADULT_18"
+    : hasStudentAgeHeading && hasStrongRangeSignal
+      ? "STUDENT"
+      : hasStrongRangeSignal && (titleScore >= 1 || Math.max(adultScore, studentScore) >= 8)
+        ? (adultScore > studentScore ? "ADULT_18" : "STUDENT")
+        : "UNKNOWN";
 
-  return { docType, adultScore, studentScore, titleScore };
+  return { docType, adultScore, studentScore, titleScore, adultStrongSignal: hasAdultAgeHeading, studentStrongSignal: hasStudentAgeHeading };
 }
 
 /**
@@ -125,6 +138,8 @@ export async function detectPdfDocumentType(
     let titleScore = 0;
     let bestEvidencePage: number | null = null;
     let bestEvidenceMargin = 0;
+    let adultStrongEvidencePage: number | null = null;
+    let studentStrongEvidencePage: number | null = null;
     for (let pageNumber = 1; pageNumber <= pagesToCheck; pageNumber++) {
       const page = await pdf.getPage(pageNumber);
       try {
@@ -145,6 +160,8 @@ export async function detectPdfDocumentType(
         adultScore += evidence.adultScore;
         studentScore += evidence.studentScore;
         titleScore = Math.max(titleScore, evidence.titleScore);
+        if (evidence.adultStrongSignal && adultStrongEvidencePage === null) adultStrongEvidencePage = pageNumber;
+        if (evidence.studentStrongSignal && studentStrongEvidencePage === null) studentStrongEvidencePage = pageNumber;
         const evidenceMargin = Math.abs(evidence.adultScore - evidence.studentScore);
         if (evidenceMargin > bestEvidenceMargin) {
           bestEvidenceMargin = evidenceMargin;
@@ -164,14 +181,20 @@ export async function detectPdfDocumentType(
     }
     const totalMargin = Math.abs(adultScore - studentScore);
     const hasStrongDocumentSignal = totalMargin >= 3 && Math.max(adultScore, studentScore) >= 5;
-    const docType = hasStrongDocumentSignal && (titleScore >= 1 || Math.max(adultScore, studentScore) >= 8)
-      ? (adultScore > studentScore ? "ADULT_18" : "STUDENT")
-      : "UNKNOWN";
+    const docType = adultStrongEvidencePage !== null && studentStrongEvidencePage === null
+      ? "ADULT_18"
+      : studentStrongEvidencePage !== null && adultStrongEvidencePage === null
+        ? "STUDENT"
+        : hasStrongDocumentSignal && (titleScore >= 1 || Math.max(adultScore, studentScore) >= 8)
+          ? (adultScore > studentScore ? "ADULT_18" : "STUDENT")
+          : "UNKNOWN";
     console.info("[KSK Document Type Detection Summary]", {
       docType,
       adultScore,
       studentScore,
       titleScore,
+      adultStrongEvidencePage,
+      studentStrongEvidencePage,
       evidencePage: bestEvidencePage
     });
     return { docType, evidencePage: docType === "UNKNOWN" ? null : bestEvidencePage };
