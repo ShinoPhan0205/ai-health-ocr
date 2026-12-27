@@ -55,6 +55,58 @@ const ADULT_CLINICAL_FIELD_ORDER = [
 ];
 const ADULT_CLINICAL_FIELD_SET = new Set(ADULT_CLINICAL_FIELD_ORDER);
 
+const NORMAL_TEXT_FIELD_EXCLUSIONS = new Set([
+  "SO_KHAM_BENH", "MA_CSKCB", "MA_GTIN_CSKCB", "NGAY_VAO", "HO_TEN", "GIOI_TINH",
+  "NGAY_SINH", "MA_DAN_TOC", "SO_CCCD", "NGAYCAP_CCCD", "NOICAP_CCCD", "DIA_CHI",
+  "NOI_LAM_VIEC_HOC_TAP", "DIEN_THOAI", "NHOM_MAU", "CHIEU_CAO", "CAN_NANG",
+  "CHI_SO_BMI", "MACH", "HUYET_AP", "PHAN_LOAI_SK", "KHAM_THE_LUC_PL",
+  "KHAM_MAT_PL", "KHAM_TAI_MUI_HONG_PL", "KHAM_RANG_HAM_MAT_PL", "age", "height",
+  "weight", "bmi", "pulse", "bloodPressure", "dateOfBirth", "idNumber", "idIssueDate",
+  "idIssuePlace", "phone", "province", "ward", "addressDetail", "bloodGroup", "schoolCode"
+]);
+
+function normalizeHealthText(key: string, value: string) {
+  const text = String(value ?? "").trim();
+  if (NORMAL_TEXT_FIELD_EXCLUSIONS.has(key) || /(?:_PL$|_MA_BENH$)/.test(key)) return text;
+  const normalized = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+  if (!text || normalized === "BT" || normalized.includes("HIEN TAI CHUA PHAT HIEN BAT THUONG")) {
+    return "Bình thường";
+  }
+  return text.replace(/hiện tại chưa phát hiện bất thường/gi, "Bình thường");
+}
+
+function parsePositiveNumber(value: string) {
+  const match = String(value ?? "").replace(/,/g, ".").match(/\d+(?:\.\d+)?/);
+  const number = match ? Number(match[0]) : NaN;
+  return Number.isFinite(number) && number > 0 ? number : null;
+}
+
+function calculateBodyMetrics(patient: any, docType: string) {
+  const keys = docType === "ADULT_18"
+    ? { height: "CHIEU_CAO", weight: "CAN_NANG", bmi: "CHI_SO_BMI" }
+    : { height: "height", weight: "weight", bmi: "bmi" };
+  const read = (key: string) => String(patient[key]?.final ?? "").trim();
+  let height = parsePositiveNumber(read(keys.height));
+  let weight = parsePositiveNumber(read(keys.weight));
+  let bmi = parsePositiveNumber(read(keys.bmi));
+
+  if (height !== null && height < 3) height *= 100;
+  if (height !== null && weight !== null) bmi = weight / ((height / 100) ** 2);
+  else if (height !== null && bmi !== null) weight = bmi * ((height / 100) ** 2);
+  else if (weight !== null && bmi !== null) height = Math.sqrt(weight / bmi) * 100;
+  else return;
+
+  const values = {
+    [keys.height]: height !== null ? String(Math.round(height * 10) / 10) : "",
+    [keys.weight]: weight !== null ? String(Math.round(weight * 10) / 10) : "",
+    [keys.bmi]: bmi !== null ? String(Math.round(bmi * 10) / 10) : ""
+  };
+  Object.entries(values).forEach(([key, value]) => {
+    if (!value) return;
+    patient[key] = { m1: value, m2: value, final: value, status: "AGREED" as const };
+  });
+}
+
 // Các trường dữ liệu của mẫu Excel học sinh (cột B:AL).
 const STUDENT_FIELD_ORDER = [
   "SO_KHAM_BENH", "idNumber", "fullName", "gender", "dateOfBirth", "age", "ethnicity",
@@ -827,6 +879,8 @@ export default function OCRPage() {
         allKeys.forEach(key => {
           let val1 = String(p1[key] ?? "").trim();
           let val2 = String(p2[key] ?? "").trim();
+          val1 = normalizeHealthText(key, val1);
+          val2 = normalizeHealthText(key, val2);
           if (key.toUpperCase().includes("BMI")) { val1 = val1.replace(/,/g, "."); val2 = val2.replace(/,/g, "."); }
           if (key.toUpperCase().includes("BENH_TAT")) {
             const emptyKeywords = ["không", "không có", "null", "none", ""];
@@ -860,6 +914,7 @@ export default function OCRPage() {
               : (isAgreed ? "AGREED" : "DISAGREED")
           };
         });
+        calculateBodyMetrics(patientReconciled, docType);
         return patientReconciled as PatientData;
       });
 
@@ -950,11 +1005,15 @@ export default function OCRPage() {
           ...patient,
           [key]: {
             ...currentField,
-            final: newValue,
+            final: normalizeHealthText(key, newValue),
             status: "AGREED" as const
           }
         };
       });
+
+      if (["CHIEU_CAO", "CAN_NANG", "CHI_SO_BMI", "height", "weight", "bmi"].includes(key)) {
+        calculateBodyMetrics(updated[patientIndex], docType);
+      }
 
       // Khi sửa Số khám bệnh của hồ sơ đầu tiên, sinh lại dãy số cho các hồ sơ sau.
       // Chỉ áp dụng khi phần đầu là một chuỗi số liên tục; mã phía sau được giữ nguyên.
