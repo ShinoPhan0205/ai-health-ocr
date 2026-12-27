@@ -65,11 +65,12 @@ const NORMAL_TEXT_FIELD_EXCLUSIONS = new Set([
   "idIssuePlace", "phone", "province", "ward", "addressDetail", "bloodGroup", "schoolCode"
 ]);
 
-function normalizeHealthText(key: string, value: string) {
+function normalizeHealthText(key: string, value: string, fillEmpty = false) {
   const text = String(value ?? "").trim();
   if (NORMAL_TEXT_FIELD_EXCLUSIONS.has(key) || /(?:_PL$|_MA_BENH$)/.test(key)) return text;
   const normalized = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
-  if (!text || normalized === "BT" || normalized.includes("HIEN TAI CHUA PHAT HIEN BAT THUONG")) {
+  if (!text) return fillEmpty ? "Bình thường" : "";
+  if (normalized === "BT" || normalized.includes("HIEN TAI CHUA PHAT HIEN BAT THUONG")) {
     return "Bình thường";
   }
   return text.replace(/hiện tại chưa phát hiện bất thường/gi, "Bình thường");
@@ -91,10 +92,18 @@ function calculateBodyMetrics(patient: any, docType: string) {
   let bmi = parsePositiveNumber(read(keys.bmi));
 
   if (height !== null && height < 3) height *= 100;
-  if (height !== null && weight !== null) bmi = weight / ((height / 100) ** 2);
-  else if (height !== null && bmi !== null) weight = bmi * ((height / 100) ** 2);
-  else if (weight !== null && bmi !== null) height = Math.sqrt(weight / bmi) * 100;
-  else return;
+  const availableValues = [height, weight, bmi].filter(value => value !== null).length;
+  if (availableValues < 2 || availableValues === 3) return;
+
+  if (height !== null && weight !== null && bmi === null) {
+    bmi = weight / ((height / 100) ** 2);
+  } else if (height !== null && bmi !== null && weight === null) {
+    weight = bmi * ((height / 100) ** 2);
+  } else if (weight !== null && bmi !== null && height === null) {
+    height = Math.sqrt(weight / bmi) * 100;
+  } else {
+    return;
+  }
 
   const values = {
     [keys.height]: height !== null ? String(Math.round(height * 10) / 10) : "",
@@ -879,8 +888,8 @@ export default function OCRPage() {
         allKeys.forEach(key => {
           let val1 = String(p1[key] ?? "").trim();
           let val2 = String(p2[key] ?? "").trim();
-          val1 = normalizeHealthText(key, val1);
-          val2 = normalizeHealthText(key, val2);
+          val1 = normalizeHealthText(key, val1, true);
+          val2 = normalizeHealthText(key, val2, true);
           if (key.toUpperCase().includes("BMI")) { val1 = val1.replace(/,/g, "."); val2 = val2.replace(/,/g, "."); }
           if (key.toUpperCase().includes("BENH_TAT")) {
             const emptyKeywords = ["không", "không có", "null", "none", ""];
@@ -989,7 +998,7 @@ export default function OCRPage() {
     });
   }
 
-  function handleFieldChange(key: string, newValue: string) {
+  function handleFieldChange(key: string, newValue: string, fillEmpty = false) {
     setReconciledData(previous => {
       const updated = previous.map((patient, index) => {
         if (index !== patientIndex) return patient;
@@ -1005,13 +1014,13 @@ export default function OCRPage() {
           ...patient,
           [key]: {
             ...currentField,
-            final: normalizeHealthText(key, newValue),
+            final: normalizeHealthText(key, newValue, fillEmpty),
             status: "AGREED" as const
           }
         };
       });
 
-      if (["CHIEU_CAO", "CAN_NANG", "CHI_SO_BMI", "height", "weight", "bmi"].includes(key)) {
+      if (fillEmpty && ["CHIEU_CAO", "CAN_NANG", "CHI_SO_BMI", "height", "weight", "bmi"].includes(key)) {
         calculateBodyMetrics(updated[patientIndex], docType);
       }
 
@@ -1907,6 +1916,7 @@ async function exportToExcel() {
                      <textarea
                         value={field?.final || ""}
                         onChange={(e) => handleFieldChange(key, e.target.value)}
+                        onBlur={(e) => handleFieldChange(key, e.target.value, true)}
                         placeholder="Hoặc tự nhập vào đây..."
                         style={{
                           width: "100%", padding: "10px", 
