@@ -121,9 +121,14 @@ function syncClinicalClassification(patient: any, changedKey?: string) {
   for (const [resultKey, classificationKey] of CLINICAL_CLASSIFICATION_PAIRS) {
     if (changedKey && changedKey !== resultKey && changedKey !== classificationKey) continue;
 
-    const resultValue = String(patient[resultKey]?.final ?? "").trim();
+    const resultRawValue = String(patient[resultKey]?.final ?? "");
+    const resultValue = resultRawValue.trim();
     const classificationValue = String(patient[classificationKey]?.final ?? "").trim();
     const classificationIsOne = /^(1|I)$/i.test(classificationValue.replace(/\s+/g, ""));
+
+    // Không đồng bộ khi người dùng còn đang gõ khoảng trắng đầu/cuối;
+    // nếu không, thao tác nhấn Space sẽ bị hàm tự động xóa ngay lập tức.
+    if (changedKey === resultKey && resultRawValue !== resultValue) continue;
 
     if (changedKey === classificationKey) {
       if (classificationIsOne) {
@@ -181,7 +186,12 @@ const NORMAL_TEXT_FIELD_EXCLUSIONS = new Set([
 ]);
 
 function normalizeHealthText(key: string, value: string, fillEmpty = false) {
-  const text = String(value ?? "").trim();
+  const rawText = String(value ?? "");
+  // Khi đang gõ, phải giữ nguyên cả khoảng trắng ở đầu/cuối và khoảng trắng
+  // giữa các từ. Chỉ chuẩn hóa sau khi textarea mất focus (fillEmpty=true).
+  if (!fillEmpty) return rawText;
+
+  const text = rawText.trim();
   if (NORMAL_TEXT_FIELD_EXCLUSIONS.has(key) || /(?:_PL$|_MA_BENH$)/.test(key)) return text;
   const normalized = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
   // Không được coi ô trống là bình thường cho mọi trường. Các trường đo,
