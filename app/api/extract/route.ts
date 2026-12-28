@@ -7,6 +7,26 @@ export const maxDuration = 300;
 // có thể được gọi lại nhiều lần trong cùng một invocation.
 const GEMINI_REQUEST_TIMEOUT_MS = 75_000;
 
+const MALE_ONLY_SUPPRESS_FIELDS = [
+  "TSBT_THAI_SAN",
+  "TSBT_MA_BENH_THAI_SAN",
+  "TSBT_TEN_THUOC_THAI_SAN",
+  "KET_QUA_KHAM_SAN_PHU_KHOA",
+  "KHAM_SAN_PHU_KHOA_PL"
+] as const;
+
+function isExplicitlyMaleGender(value: unknown) {
+  const normalized = String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/gi, "d")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ")
+    .trim();
+  const tokens = new Set(normalized.split(/\s+/).filter(Boolean));
+  return tokens.has("NAM") && !tokens.has("NU") && !tokens.has("NỮ");
+}
+
 function safeDiagnosticMessage(value: unknown) {
   return String(value ?? "Lỗi không xác định")
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
@@ -661,6 +681,12 @@ console.log(
 
       cleanedPatients = validatedPatients.map((patient: any) => {
         const p = { ...patient };
+
+        // Hồ sơ Nam không có phần sản phụ khoa. Chỉ áp dụng khi AI xác định
+        // rõ giới tính là Nam; giới tính rỗng/không rõ không bị suy đoán.
+        if (docType === "ADULT_18" && isExplicitlyMaleGender(p.GIOI_TINH)) {
+          for (const key of MALE_ONLY_SUPPRESS_FIELDS) p[key] = "";
+        }
 
         // Bốn trường thính lực là giá trị mặc định cố định theo yêu cầu của biểu mẫu.
         // Ghi đè cả khi Gemini đọc nhầm thành 15/10 hoặc một giá trị khác.

@@ -55,6 +55,26 @@ const ADULT_CLINICAL_FIELD_ORDER = [
 ];
 const ADULT_CLINICAL_FIELD_SET = new Set(ADULT_CLINICAL_FIELD_ORDER);
 
+const MALE_ONLY_SUPPRESS_FIELDS = new Set([
+  "TSBT_THAI_SAN",
+  "TSBT_MA_BENH_THAI_SAN",
+  "TSBT_TEN_THUOC_THAI_SAN",
+  "KET_QUA_KHAM_SAN_PHU_KHOA",
+  "KHAM_SAN_PHU_KHOA_PL"
+]);
+
+function isExplicitlyMaleGender(value: unknown) {
+  const normalized = String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/gi, "d")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ")
+    .trim();
+  const tokens = new Set(normalized.split(/\s+/).filter(Boolean));
+  return tokens.has("NAM") && !tokens.has("NU") && !tokens.has("NỮ");
+}
+
 const NORMAL_TEXT_FIELD_EXCLUSIONS = new Set([
   "SO_KHAM_BENH", "MA_CSKCB", "MA_GTIN_CSKCB", "NGAY_VAO", "HO_TEN", "GIOI_TINH",
   "NGAY_SINH", "MA_DAN_TOC", "SO_CCCD", "NGAYCAP_CCCD", "NOICAP_CCCD", "DIA_CHI",
@@ -885,11 +905,22 @@ export default function OCRPage() {
           allKeys.sort((a, b) => (fieldOrder.get(a) ?? 10000) - (fieldOrder.get(b) ?? 10000));
         }
 
+        const genderValues = docType === "ADULT_18"
+          ? [p1.GIOI_TINH, p2.GIOI_TINH].map(value => String(value ?? "").trim()).filter(Boolean)
+          : [];
+        const isMaleAdultRecord = genderValues.length > 0 && genderValues.every(isExplicitlyMaleGender);
+
         allKeys.forEach(key => {
           let val1 = String(p1[key] ?? "").trim();
           let val2 = String(p2[key] ?? "").trim();
-          val1 = normalizeHealthText(key, val1, true);
-          val2 = normalizeHealthText(key, val2, true);
+          const suppressMaleGynecology = isMaleAdultRecord && MALE_ONLY_SUPPRESS_FIELDS.has(key);
+          if (suppressMaleGynecology) {
+            val1 = "";
+            val2 = "";
+          } else {
+            val1 = normalizeHealthText(key, val1, true);
+            val2 = normalizeHealthText(key, val2, true);
+          }
           if (key.toUpperCase().includes("BMI")) { val1 = val1.replace(/,/g, "."); val2 = val2.replace(/,/g, "."); }
           if (key.toUpperCase().includes("BENH_TAT")) {
             const emptyKeywords = ["không", "không có", "null", "none", ""];
