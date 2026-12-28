@@ -63,6 +63,22 @@ const MALE_ONLY_SUPPRESS_FIELDS = new Set([
   "KHAM_SAN_PHU_KHOA_PL"
 ]);
 
+const CLINICAL_CLASSIFICATION_PAIRS: Array<[string, string]> = [
+  ["NOI_KHOA_TUAN_HOAN", "NOI_KHOA_TUAN_HOAN_PL"],
+  ["NOI_KHOA_HO_HAP", "NOI_KHOA_HO_HAP_PL"],
+  ["NOI_KHOA_TIEU_HOA", "NOI_KHOA_TIEU_HOA_PL"],
+  ["NOI_KHOA_THAN_TN_SD", "NOI_KHOA_THAN_TIETNIEU_PL"],
+  ["NOI_KHOA_NOI_TIET", "NOI_KHOA_NOI_TIET_PL"],
+  ["NOI_KHOA_CO_XUONG_KHOP", "NOI_KHOA_CO_XUONG_KHOP_PL"],
+  ["NOI_KHOA_THAN_KINH", "NOI_KHOA_THAN_KINH_PL"],
+  ["NOI_KHOA_TAM_THAN", "NOI_KHOA_TAM_THAN_PL"],
+  ["KET_QUA_KHAM_NGOAI_KHOA", "KHAM_NGOAI_KHOA_PL"],
+  ["KET_QUA_KHAM_DA_LIEU", "KHAM_DA_LIEU_PL"],
+  ["KET_QUA_KHAM_SAN_PHU_KHOA", "KHAM_SAN_PHU_KHOA_PL"],
+  ["BENH_KHAC_MAT", "KHAM_MAT_PL"],
+  ["BENH_KHAC_TAI_MUI_HONG", "KHAM_TAI_MUI_HONG_PL"]
+];
+
 function isExplicitlyMaleGender(value: unknown) {
   const normalized = String(value ?? "")
     .normalize("NFD")
@@ -73,6 +89,64 @@ function isExplicitlyMaleGender(value: unknown) {
     .trim();
   const tokens = new Set(normalized.split(/\s+/).filter(Boolean));
   return tokens.has("NAM") && !tokens.has("NU") && !tokens.has("NỮ");
+}
+
+function isExplicitNormalClinicalText(value: unknown) {
+  const text = String(value ?? "").trim();
+  if (!text) return false;
+  const normalized = text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/\s+/g, " ")
+    .trim();
+  return normalized === "BT" || normalized === "BINH THUONG" ||
+    normalized.includes("HIEN TAI CHUA PHAT HIEN BAT THUONG");
+}
+
+function setAgreedField(patient: any, key: string, value: string) {
+  const currentField = patient[key] || {
+    m1: "",
+    m2: "",
+    final: "",
+    status: "DISAGREED" as const
+  };
+  patient[key] = {
+    ...currentField,
+    m1: value,
+    m2: value,
+    final: value,
+    status: "AGREED" as const
+  };
+}
+
+function syncClinicalClassification(patient: any, changedKey?: string) {
+  for (const [resultKey, classificationKey] of CLINICAL_CLASSIFICATION_PAIRS) {
+    if (changedKey && changedKey !== resultKey && changedKey !== classificationKey) continue;
+
+    const resultValue = String(patient[resultKey]?.final ?? "").trim();
+    const classificationValue = String(patient[classificationKey]?.final ?? "").trim();
+    const classificationIsOne = /^(1|I)$/i.test(classificationValue.replace(/\s+/g, ""));
+
+    if (changedKey === classificationKey && classificationIsOne) {
+      setAgreedField(patient, resultKey, "Bình thường");
+      setAgreedField(patient, classificationKey, "1");
+      continue;
+    }
+
+    if (!changedKey && classificationIsOne && !resultValue) {
+      setAgreedField(patient, resultKey, "Bình thường");
+      setAgreedField(patient, classificationKey, "1");
+      continue;
+    }
+
+    if (isExplicitNormalClinicalText(resultValue)) {
+      setAgreedField(patient, resultKey, "Bình thường");
+      setAgreedField(patient, classificationKey, "1");
+    } else if (changedKey === resultKey && classificationIsOne) {
+      setAgreedField(patient, classificationKey, "");
+    }
+  }
 }
 
 const NORMAL_TEXT_FIELD_EXCLUSIONS = new Set([
@@ -1009,6 +1083,7 @@ export default function OCRPage() {
           };
         });
         if (docType === "ADULT_18") {
+          syncClinicalClassification(patientReconciled);
           rebuildDentalSummary(patientReconciled);
         }
         calculateBodyMetrics(patientReconciled, docType);
@@ -1114,6 +1189,10 @@ export default function OCRPage() {
 
       if (docType === "ADULT_18" && ["HAM_TREN", "HAM_DUOI", "BENH_KHAC_RANG_HAM_MAT"].includes(key)) {
         rebuildDentalSummary(updated[patientIndex]);
+      }
+
+      if (docType === "ADULT_18" && CLINICAL_CLASSIFICATION_PAIRS.some(([resultKey, classificationKey]) => key === resultKey || key === classificationKey)) {
+        syncClinicalClassification(updated[patientIndex], key);
       }
 
       // Khi sửa Số khám bệnh của hồ sơ đầu tiên, sinh lại dãy số cho các hồ sơ sau.
