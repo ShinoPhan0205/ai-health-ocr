@@ -89,11 +89,50 @@ function normalizeHealthText(key: string, value: string, fillEmpty = false) {
   const text = String(value ?? "").trim();
   if (NORMAL_TEXT_FIELD_EXCLUSIONS.has(key) || /(?:_PL$|_MA_BENH$)/.test(key)) return text;
   const normalized = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
-  if (!text) return fillEmpty ? "Bình thường" : "";
+  // Không được coi ô trống là bình thường cho mọi trường. Các trường đo,
+  // thị lực và trường chỉ có dữ liệu khi bác sĩ ghi nhận phải được giữ trống.
+  // Chỉ chuỗi BT/câu kết luận bình thường rõ ràng mới được chuẩn hóa.
+  if (!text) return "";
   if (normalized === "BT" || normalized.includes("HIEN TAI CHUA PHAT HIEN BAT THUONG")) {
     return "Bình thường";
   }
   return text.replace(/hiện tại chưa phát hiện bất thường/gi, "Bình thường");
+}
+
+function isNormalDentalText(value: unknown) {
+  const normalized = String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/\s+/g, " ")
+    .trim();
+  return !normalized || normalized === "BT" || normalized === "BINH THUONG" ||
+    normalized.includes("HIEN TAI CHUA PHAT HIEN BAT THUONG");
+}
+
+function rebuildDentalSummary(patient: any) {
+  const upper = String(patient.HAM_TREN?.final ?? "").trim();
+  const lower = String(patient.HAM_DUOI?.final ?? "").trim();
+  const findings = [upper, lower].filter(value => !isNormalDentalText(value));
+  const summary = findings.length > 0
+    ? Array.from(new Set(findings)).join("; ")
+    : "Bình thường";
+
+  patient.BENH_KHAC_RANG_HAM_MAT = {
+    m1: summary,
+    m2: summary,
+    final: summary,
+    status: "AGREED" as const
+  };
+
+  if (findings.length === 0) {
+    patient.KHAM_RANG_HAM_MAT_PL = {
+      m1: "1",
+      m2: "1",
+      final: "1",
+      status: "AGREED" as const
+    };
+  }
 }
 
 function parsePositiveNumber(value: string) {
@@ -969,6 +1008,9 @@ export default function OCRPage() {
               : (isAgreed ? "AGREED" : "DISAGREED")
           };
         });
+        if (docType === "ADULT_18") {
+          rebuildDentalSummary(patientReconciled);
+        }
         calculateBodyMetrics(patientReconciled, docType);
         return patientReconciled as PatientData;
       });
@@ -1068,6 +1110,10 @@ export default function OCRPage() {
 
       if (fillEmpty && ["CHIEU_CAO", "CAN_NANG", "CHI_SO_BMI", "height", "weight", "bmi"].includes(key)) {
         calculateBodyMetrics(updated[patientIndex], docType, key);
+      }
+
+      if (docType === "ADULT_18" && ["HAM_TREN", "HAM_DUOI", "BENH_KHAC_RANG_HAM_MAT"].includes(key)) {
+        rebuildDentalSummary(updated[patientIndex]);
       }
 
       // Khi sửa Số khám bệnh của hồ sơ đầu tiên, sinh lại dãy số cho các hồ sơ sau.
