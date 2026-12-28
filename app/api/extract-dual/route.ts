@@ -29,6 +29,14 @@ function isQuotaExhaustionResult(result: any) {
     /RESOURCE_EXHAUSTED|quota(?:\s+|_).*?(?:exceed|exhaust)|rate limit/i.test(message);
 }
 
+function shouldSwitchAwayFromModel(result: any) {
+  const status = Number(result?.status || result?.data?.upstreamStatus || 0);
+  const message = String(result?.data?.error || "");
+  return isQuotaExhaustionResult(result) ||
+    [429, 503].includes(status) ||
+    /high demand|overloaded|temporarily unavailable|try again later|service unavailable/i.test(message);
+}
+
 function safeDiagnosticMessage(value: unknown) {
   return String(value ?? "Lỗi không xác định")
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
@@ -202,12 +210,12 @@ export async function POST(request: Request): Promise<NextResponse> {
       [model1Result, model2Result] = await Promise.all([model1Promise, model2Promise]);
     }
 
-    if (isQuotaExhaustionResult(model1Result) || isQuotaExhaustionResult(model2Result)) {
+    if (shouldSwitchAwayFromModel(model1Result) || shouldSwitchAwayFromModel(model2Result)) {
       const initialModel1Result = model1Result;
       const initialModel2Result = model2Result;
-      console.warn("[KSK Model Pair Reassignment] Quota detected; trying the swapped distinct pair", {
-        model1: { selected: primaryModelName("MODEL_1"), quota: isQuotaExhaustionResult(initialModel1Result) },
-        model2: { selected: primaryModelName("MODEL_2"), quota: isQuotaExhaustionResult(initialModel2Result) }
+      console.warn("[KSK Model Pair Reassignment] Model unavailable/high demand; trying the swapped distinct pair", {
+        model1: { selected: primaryModelName("MODEL_1"), switchRequired: shouldSwitchAwayFromModel(initialModel1Result) },
+        model2: { selected: primaryModelName("MODEL_2"), switchRequired: shouldSwitchAwayFromModel(initialModel2Result) }
       });
 
       const [alternateModel1Result, alternateModel2Result] = await Promise.all([

@@ -125,9 +125,13 @@ function syncClinicalClassification(patient: any, changedKey?: string) {
     const classificationValue = String(patient[classificationKey]?.final ?? "").trim();
     const classificationIsOne = /^(1|I)$/i.test(classificationValue.replace(/\s+/g, ""));
 
-    if (changedKey === classificationKey && classificationIsOne) {
-      setAgreedField(patient, resultKey, "Bình thường");
-      setAgreedField(patient, classificationKey, "1");
+    if (changedKey === classificationKey) {
+      if (classificationIsOne) {
+        setAgreedField(patient, resultKey, "Bình thường");
+        setAgreedField(patient, classificationKey, "1");
+      }
+      // Khi người dùng nhập phân loại khác 1, giữ nguyên đúng giá trị vừa nhập;
+      // không để kết quả cũ "Bình thường" ghi đè ngược lại trường phân loại.
       continue;
     }
 
@@ -1205,7 +1209,7 @@ export default function OCRPage() {
         calculateBodyMetrics(updated[patientIndex], docType, key);
       }
 
-      if (docType === "ADULT_18" && ["HAM_TREN", "HAM_DUOI", "BENH_KHAC_RANG_HAM_MAT"].includes(key)) {
+      if (docType === "ADULT_18" && ["HAM_TREN", "HAM_DUOI"].includes(key)) {
         rebuildDentalSummary(updated[patientIndex]);
       }
 
@@ -1845,7 +1849,7 @@ async function exportToExcel() {
   const patientName = (docType === "STUDENT" ? (currentPatientData?.fullName?.final || currentPatientData?.fullName?.m1) : (currentPatientData?.HO_TEN?.final || currentPatientData?.HO_TEN?.m1)) || `Hồ sơ #${patientIndex + 1}`;
 
   return (
-    <div style={{ padding: "20px", fontFamily: "sans-serif", maxWidth: "1600px", margin: "0 auto" }}>
+    <div style={{ width: "100%", boxSizing: "border-box", padding: "20px", fontFamily: "sans-serif", maxWidth: "1600px", margin: "0 auto" }}>
       
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
         <h2>Hệ Thống Bóc Tách Hồ Sơ Hàng Loạt</h2>
@@ -1907,7 +1911,7 @@ async function exportToExcel() {
       )}
 
       {isWorkspaceReady && currentPatientData && (
-        <div style={{ display: "flex", gap: "20px", height: "80vh" }}>
+        <div style={{ display: "flex", gap: "20px", height: "80vh", width: "100%", minWidth: 0, alignItems: "stretch" }}>
           
           {/* CỘT 1: DANH SÁCH */}
           <div style={{ width: "250px", background: "#fff", border: "1px solid #e5e7eb", borderRadius: "8px", overflowY: "auto" }}>
@@ -1990,7 +1994,7 @@ async function exportToExcel() {
           </div>
 
           {/* CỘT 2: TRÌNH XEM ẢNH TOÀN CỤC */}
-          <div style={{ flex: 1, background: "#f9fafb", borderRadius: "8px", border: "1px solid #e5e7eb", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+          <div style={{ flex: 1, minWidth: 0, background: "#f9fafb", borderRadius: "8px", border: "1px solid #e5e7eb", display: "flex", flexDirection: "column", overflow: "hidden" }}>
             
             <div style={{ padding: "10px", display: "flex", justifyContent: "space-between", alignItems: "center", background: "#fff", borderBottom: "1px solid #e5e7eb" }}>
               <div>
@@ -2060,7 +2064,7 @@ async function exportToExcel() {
           </div>
 
           {/* CỘT 3: FORM CHỈNH SỬA THÔNG MINH */}
-          <div style={{ width: "450px", background: "#fff", border: "1px solid #e5e7eb", borderRadius: "8px", display: "flex", flexDirection: "column" }}>
+          <div style={{ width: "450px", minWidth: 0, background: "#fff", border: "1px solid #e5e7eb", borderRadius: "8px", display: "flex", flexDirection: "column" }}>
              <h3 style={{ padding: "15px", margin: 0, borderBottom: "1px solid #e5e7eb", background: "#f9fafb", color: "#1f2937" }}>
                Chi tiết: {patientName}
              </h3>
