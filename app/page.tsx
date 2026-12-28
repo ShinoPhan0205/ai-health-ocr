@@ -73,10 +73,7 @@ const CLINICAL_CLASSIFICATION_PAIRS: Array<[string, string]> = [
   ["NOI_KHOA_THAN_KINH", "NOI_KHOA_THAN_KINH_PL"],
   ["NOI_KHOA_TAM_THAN", "NOI_KHOA_TAM_THAN_PL"],
   ["KET_QUA_KHAM_NGOAI_KHOA", "KHAM_NGOAI_KHOA_PL"],
-  ["KET_QUA_KHAM_DA_LIEU", "KHAM_DA_LIEU_PL"],
-  ["KET_QUA_KHAM_SAN_PHU_KHOA", "KHAM_SAN_PHU_KHOA_PL"],
-  ["BENH_KHAC_MAT", "KHAM_MAT_PL"],
-  ["BENH_KHAC_TAI_MUI_HONG", "KHAM_TAI_MUI_HONG_PL"]
+  ["KET_QUA_KHAM_DA_LIEU", "KHAM_DA_LIEU_PL"]
 ];
 
 function isExplicitlyMaleGender(value: unknown) {
@@ -145,6 +142,26 @@ function syncClinicalClassification(patient: any, changedKey?: string) {
       setAgreedField(patient, classificationKey, "1");
     } else if (changedKey === resultKey && classificationIsOne) {
       setAgreedField(patient, classificationKey, "");
+    }
+  }
+}
+
+function isTenOutOfTen(value: unknown) {
+  return /(^|[^0-9])10\s*\/\s*10([^0-9]|$)/.test(String(value ?? ""));
+}
+
+function syncCorrectedVision(patient: any, changedKey?: string) {
+  const visionPairs: Array<[string, string]> = [
+    ["KHONG_KINH_MAT_PHAI", "CO_KINH_MAT_PHAI"],
+    ["KHONG_KINH_MAT_TRAI", "CO_KINH_MAT_TRAI"]
+  ];
+
+  for (const [withoutGlassesKey, withGlassesKey] of visionPairs) {
+    if (changedKey && changedKey !== withoutGlassesKey && changedKey !== withGlassesKey) continue;
+    if (isTenOutOfTen(patient[withoutGlassesKey]?.final) && (!changedKey || changedKey === withoutGlassesKey)) {
+      // 10/10 khi không kính nghĩa là không cần kết quả ở cột có kính;
+      // không chuyển ô này thành "Bình thường".
+      setAgreedField(patient, withGlassesKey, "");
     }
   }
 }
@@ -1084,6 +1101,7 @@ export default function OCRPage() {
         });
         if (docType === "ADULT_18") {
           syncClinicalClassification(patientReconciled);
+          syncCorrectedVision(patientReconciled);
           rebuildDentalSummary(patientReconciled);
         }
         calculateBodyMetrics(patientReconciled, docType);
@@ -1193,6 +1211,12 @@ export default function OCRPage() {
 
       if (docType === "ADULT_18" && CLINICAL_CLASSIFICATION_PAIRS.some(([resultKey, classificationKey]) => key === resultKey || key === classificationKey)) {
         syncClinicalClassification(updated[patientIndex], key);
+      }
+
+      if (docType === "ADULT_18" && [
+        "KHONG_KINH_MAT_PHAI", "KHONG_KINH_MAT_TRAI", "CO_KINH_MAT_PHAI", "CO_KINH_MAT_TRAI"
+      ].includes(key)) {
+        syncCorrectedVision(updated[patientIndex], key);
       }
 
       // Khi sửa Số khám bệnh của hồ sơ đầu tiên, sinh lại dãy số cho các hồ sơ sau.

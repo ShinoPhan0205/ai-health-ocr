@@ -6,10 +6,10 @@ export const maxDuration = 300;
 type ModelId = "MODEL_1" | "MODEL_2";
 
 const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
-// Cho phép tối đa 3 lần gọi (mỗi lần tối đa 75 giây) và backoff,
-// nhưng chừa biên trước giới hạn 300 giây của invocation Vercel.
-const MODEL_TOTAL_BUDGET_MS = 200_000;
-const REASSIGNMENT_TIMEOUT_MS = 75_000;
+// Giới hạn thời gian cho mỗi model để batch bị treo được kết thúc sớm;
+// các lần retry vẫn nằm trong ngân sách 45 giây của model đó.
+const MODEL_TOTAL_BUDGET_MS = 45_000;
+const REASSIGNMENT_TIMEOUT_MS = 45_000;
 
 function primaryModelName(modelId: ModelId) {
   return modelId === "MODEL_1" ? "gemini-3.1-flash-lite" : "gemini-3.5-flash-lite";
