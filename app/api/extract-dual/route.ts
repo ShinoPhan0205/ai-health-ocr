@@ -6,10 +6,10 @@ export const maxDuration = 300;
 type ModelId = "MODEL_1" | "MODEL_2";
 
 const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
-// Giới hạn thời gian cho mỗi model để batch bị treo được kết thúc sớm;
-// các lần retry vẫn nằm trong ngân sách 45 giây của model đó.
-const MODEL_TOTAL_BUDGET_MS = 45_000;
-const REASSIGNMENT_TIMEOUT_MS = 45_000;
+// Mỗi model chỉ được chạy một lần trong 25 giây; nếu lỗi tạm thời hoặc timeout
+// thì chuyển sang model thay thế cũng trong tối đa 25 giây.
+const MODEL_TOTAL_BUDGET_MS = 25_000;
+const REASSIGNMENT_TIMEOUT_MS = 25_000;
 
 function primaryModelName(modelId: ModelId) {
   return modelId === "MODEL_1" ? "gemini-3.1-flash-lite" : "gemini-3.5-flash-lite";
@@ -33,8 +33,21 @@ function shouldSwitchAwayFromModel(result: any) {
   const status = Number(result?.status || result?.data?.upstreamStatus || 0);
   const message = String(result?.data?.error || "");
   return isQuotaExhaustionResult(result) ||
-    [429, 503].includes(status) ||
-    /high demand|overloaded|temporarily unavailable|try again later|service unavailable/i.test(message);
+    [429, 500, 502, 503, 504].includes(status) ||
+    /high demand|overloaded|temporarily unavailable|try again later|service unavailable|timed out|timeout|không trả kết quả trong thời gian/i.test(message);
+}
+
+function explainModelFailure(result: any) {
+  const status = Number(result?.status || result?.data?.upstreamStatus || 0);
+  const message = String(result?.data?.error || "").trim();
+  if (isQuotaExhaustionResult(result)) return "Hết quota hoặc bị giới hạn rate limit; hãy đổi API key/model hoặc chờ quota được cấp lại.";
+  if (status === 503 || /high demand|overloaded|temporarily unavailable|service unavailable/i.test(message)) {
+    return "Model đang high demand hoặc tạm thời không khả dụng; hệ thống đã thử model thay thế.";
+  }
+  if (status === 504 || /timed out|timeout|không trả kết quả trong thời gian/i.test(message)) {
+    return "Model không trả kết quả trong 25 giây; hệ thống đã thử model thay thế nhưng chưa nhận được phản hồi.";
+  }
+  return message || `Model lỗi không xác định (HTTP ${status || "unknown"}).`;
 }
 
 function safeDiagnosticMessage(value: unknown) {
@@ -70,7 +83,7 @@ async function callModelWithRetry(
   payload: any,
   modelId: ModelId,
   selectedModelName = primaryModelName(modelId),
-  maxAttempts = 3,
+  maxAttempts = 1,
   totalBudgetMs = MODEL_TOTAL_BUDGET_MS
 ) {
   let lastData: any = { error: `${modelId} không trả về kết quả.` };
@@ -277,7 +290,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       available: model1Result.ok,
       attempts: model1Result.attempts,
       retryWaitMs: model1Result.totalWaitMs,
-      error: model1Result.ok ? undefined : model1Result.data?.error
+      error: model1Result.ok ? undefined : explainModelFailure(model1Result)
     };
     const model2 = {
       ...(model2Result.data || {}),
@@ -287,7 +300,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       available: model2Result.ok,
       attempts: model2Result.attempts,
       retryWaitMs: model2Result.totalWaitMs,
-      error: model2Result.ok ? undefined : model2Result.data?.error
+      error: model2Result.ok ? undefined : explainModelFailure(model2Result)
     };
 
     for (const result of [model1Result, model2Result]) {
