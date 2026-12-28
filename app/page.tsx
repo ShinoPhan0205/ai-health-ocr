@@ -1859,7 +1859,7 @@ async function exportToExcel() {
   const patientName = (docType === "STUDENT" ? (currentPatientData?.fullName?.final || currentPatientData?.fullName?.m1) : (currentPatientData?.HO_TEN?.final || currentPatientData?.HO_TEN?.m1)) || `Hồ sơ #${patientIndex + 1}`;
 
   return (
-    <div style={{ width: "100%", boxSizing: "border-box", padding: "20px", fontFamily: "sans-serif", maxWidth: "1600px", margin: "0 auto" }}>
+    <div style={{ width: "100%", maxWidth: "none", boxSizing: "border-box", padding: "20px", fontFamily: "sans-serif", marginInline: "auto" }}>
       
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
         <h2>Hệ Thống Bóc Tách Hồ Sơ Hàng Loạt</h2>
