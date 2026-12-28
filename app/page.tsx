@@ -102,7 +102,7 @@ function parsePositiveNumber(value: string) {
   return Number.isFinite(number) && number > 0 ? number : null;
 }
 
-function calculateBodyMetrics(patient: any, docType: string) {
+function calculateBodyMetrics(patient: any, docType: string, changedKey?: string) {
   const keys = docType === "ADULT_18"
     ? { height: "CHIEU_CAO", weight: "CAN_NANG", bmi: "CHI_SO_BMI" }
     : { height: "height", weight: "weight", bmi: "bmi" };
@@ -113,9 +113,24 @@ function calculateBodyMetrics(patient: any, docType: string) {
 
   if (height !== null && height < 3) height *= 100;
   const availableValues = [height, weight, bmi].filter(value => value !== null).length;
-  if (availableValues < 2 || availableValues === 3) return;
+  const changedMetric = changedKey === keys.height || changedKey === keys.weight || changedKey === keys.bmi;
+  if (availableValues < 2) return;
 
-  if (height !== null && weight !== null && bmi === null) {
+  // Khi người dùng vừa xác nhận một trong ba chỉ số, ưu tiên giữ lại chỉ số
+  // vừa sửa và tính lại chỉ số phụ thuộc còn lại. Điều này xử lý trường hợp
+  // M1/M2 chỉ khác nhau ở một trường dù cả ba trường đều đã có giá trị.
+  if (availableValues === 3) {
+    if (!changedMetric) return;
+    if (changedKey === keys.weight && height !== null && weight !== null) {
+      bmi = weight / ((height / 100) ** 2);
+    } else if (changedKey === keys.bmi && height !== null && bmi !== null) {
+      weight = bmi * ((height / 100) ** 2);
+    } else if (changedKey === keys.height && height !== null && weight !== null) {
+      bmi = weight / ((height / 100) ** 2);
+    } else {
+      return;
+    }
+  } else if (height !== null && weight !== null && bmi === null) {
     bmi = weight / ((height / 100) ** 2);
   } else if (height !== null && bmi !== null && weight === null) {
     weight = bmi * ((height / 100) ** 2);
@@ -1052,7 +1067,7 @@ export default function OCRPage() {
       });
 
       if (fillEmpty && ["CHIEU_CAO", "CAN_NANG", "CHI_SO_BMI", "height", "weight", "bmi"].includes(key)) {
-        calculateBodyMetrics(updated[patientIndex], docType);
+        calculateBodyMetrics(updated[patientIndex], docType, key);
       }
 
       // Khi sửa Số khám bệnh của hồ sơ đầu tiên, sinh lại dãy số cho các hồ sơ sau.
@@ -1930,13 +1945,13 @@ async function exportToExcel() {
                      {!isAgreed && (
                        <div style={{ display: "flex", gap: "8px", marginBottom: "10px" }}>
                          <button 
-                            onClick={() => handleFieldChange(key, field.m1)}
+                            onClick={() => handleFieldChange(key, field.m1, true)}
                             style={{ flex: 1, padding: "8px", fontSize: "12px", background: "#dbeafe", color: "#1e3a8a", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", textAlign: "left" }}
                          >
                            <strong>M1:</strong> {field?.m1 || "(Trống)"}
                          </button>
                          <button 
-                            onClick={() => handleFieldChange(key, field.m2)}
+                            onClick={() => handleFieldChange(key, field.m2, true)}
                             style={{ flex: 1, padding: "8px", fontSize: "12px", background: "#e0e7ff", color: "#3730a3", border: "1px solid #c7d2fe", borderRadius: "6px", cursor: "pointer", textAlign: "left" }}
                          >
                            <strong>M2:</strong> {field?.m2 || "(Trống)"}
