@@ -23,8 +23,7 @@ interface PatientData {
 // Các trường E:X trong biểu mẫu là thông tin hành chính; giữ nội bộ để nhận diện
 // và đối chiếu bệnh nhân nhưng không hiển thị trong phần khám và không xuất Excel.
 const ADMINISTRATIVE_FIELDS = new Set([
-  "HO_TEN", "GIOI_TINH", "NGAY_SINH", "MA_DAN_TOC", "SO_CCCD", "NGAYCAP_CCCD",
-  "NOICAP_CCCD", "MATINH_CU_TRU", "MAXA_CU_TRU", "DIA_CHI", "MA_NGHE_NGHIEP",
+  "HO_TEN", "GIOI_TINH", "NGAY_SINH", "MA_DAN_TOC", "MATINH_CU_TRU", "MAXA_CU_TRU", "DIA_CHI", "MA_NGHE_NGHIEP",
   "NHOM_MAU", "DOI_TUONG", "NGUON_CHI_TRA", "NOI_LAM_VIEC_HOC_TAP", "DIEN_THOAI",
   "LY_DO_VV", "MA_LOAI_KCB"
 ]);
@@ -32,6 +31,7 @@ const ADMINISTRATIVE_FIELDS = new Set([
 // Thứ tự các trường lâm sàng lấy theo đúng các cột Y:CY của file Excel mẫu.
 const ADULT_CLINICAL_FIELD_ORDER = [
   "SO_KHAM_BENH",
+  "SO_CCCD", "NGAYCAP_CCCD", "NOICAP_CCCD",
   "TSGD_MAC_BENH", "TSGD_MA_BENH",
   "TSBT_BENH_TRONG_5_NAM_QUA", "TSBT_BENH_THAN_KINH", "TSBT_BENH_MAT", "TSBT_BENH_TAI",
   "TSBT_BENH_TIM", "TSBT_PHAU_THUAT_TIM", "TSBT_TANG_HUYET_AP", "TSBT_KHO_THO",
@@ -1447,6 +1447,9 @@ async function exportToExcel() {
       const lastSourceColumn = sourceWorksheet.columnCount;
       const sourceColumns: number[] = [
         1, 2, 3, 4, 5, 6,
+        ...Array.from({ length: lastSourceColumn }, (_, index) => index + 1).filter(sourceCol =>
+          ["SO_CCCD", "NGAYCAP_CCCD", "NOICAP_CCCD"].includes(String(sourceWorksheet.getRow(2).getCell(sourceCol).value ?? "").trim())
+        ),
         ...Array.from(
           { length: Math.max(0, lastSourceColumn - 25) },
           (_, index) => 26 + index

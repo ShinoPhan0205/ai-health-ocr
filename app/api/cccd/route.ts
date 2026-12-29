@@ -16,7 +16,7 @@ async function extractWithModel(model: typeof MODEL_CONFIG[number], records: any
     signal: AbortSignal.timeout(25_000),
     body: JSON.stringify({
       contents: [{ parts: [
-        { text: `Chỉ trích xuất SỐ CCCD, NGÀY CẤP, NƠI CẤP từ các ảnh phiếu khám được đánh số theo segment_index. Không đọc/trả về trường nào khác, không suy đoán. Nếu không thấy rõ, để chuỗi rỗng. Trả JSON object có khóa records; mỗi phần tử gồm segment_index, soCCCD, ngayCap, noiCap.` },
+        { text: `Chỉ trích xuất HỌ VÀ TÊN, SỐ CCCD, NGÀY CẤP, NƠI CẤP từ các ảnh phiếu khám được đánh số theo segment_index. Không đọc/trả về trường nào khác, không suy đoán. Nếu không thấy rõ, để chuỗi rỗng. Trả JSON object có khóa records; mỗi phần tử gồm segment_index, hoTen, soCCCD, ngayCap, noiCap.` },
         ...records.flatMap(record => [
           { text: `segment_index=${record.segment_index}` },
           { inlineData: { mimeType: "image/jpeg", data: String(record.base64).split(",")[1] } }
@@ -28,8 +28,8 @@ async function extractWithModel(model: typeof MODEL_CONFIG[number], records: any
         responseSchema: {
           type: "OBJECT",
           properties: { records: { type: "ARRAY", items: { type: "OBJECT", properties: {
-            segment_index: { type: "INTEGER" }, soCCCD: { type: "STRING" }, ngayCap: { type: "STRING" }, noiCap: { type: "STRING" }
-          }, required: ["segment_index", "soCCCD", "ngayCap", "noiCap"] } } },
+            segment_index: { type: "INTEGER" }, hoTen: { type: "STRING" }, soCCCD: { type: "STRING" }, ngayCap: { type: "STRING" }, noiCap: { type: "STRING" }
+          }, required: ["segment_index", "hoTen", "soCCCD", "ngayCap", "noiCap"] } } },
           required: ["records"]
         }
       }
