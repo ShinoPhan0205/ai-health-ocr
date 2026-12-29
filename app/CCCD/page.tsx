@@ -1,11 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as XLSX from "xlsx";
 import { upload } from "@vercel/blob/client";
 import { compressPdfForClassification, renderSelectedPdfPages, ValidPage } from "../../lib/pdfProcessor";
 
-type Row = { segment_index: number; soCCCD: string; ngayCap: string; noiCap: string; m1: any; m2: any; selected: "m1" | "m2" };
+type Row = { segment_index: number; pageNumber: number; soCCCD: string; ngayCap: string; noiCap: string; m1: any; m2: any; selected: "m1" | "m2" };
 const empty = { soCCCD: "", ngayCap: "", noiCap: "" };
 
 export default function CCCDPage() {
@@ -14,10 +14,15 @@ export default function CCCDPage() {
   const [loading, setLoading] = useState(false);
   const [fileName, setFileName] = useState("");
   const [docType, setDocType] = useState<"ADULT_18" | "STUDENT">("ADULT_18");
+  const [pdfUrl, setPdfUrl] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
 
   async function handleFile(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
+    const nextPdfUrl = URL.createObjectURL(file);
+    setPdfUrl(previous => { if (previous) URL.revokeObjectURL(previous); return nextPdfUrl; });
     setLoading(true); setRows([]); setFileName(file.name);
     try {
       setStatus("Đang nén PDF cho Key 3...");
@@ -41,7 +46,7 @@ export default function CCCDPage() {
       const pages = await renderSelectedPdfPages(file, pageNumbers);
       const pageByNumber = new Map<number, ValidPage>(pages.map(page => [page.pageNumber, page]));
       const drafts: Row[] = classification.patients.map((patient: any) => ({
-        segment_index: Number(patient.segment_index), ...empty, m1: null, m2: null, selected: "m1"
+        segment_index: Number(patient.segment_index), pageNumber: Number(patient.main_exam_pages?.[0]), ...empty, m1: null, m2: null, selected: "m1"
       }));
       for (let start = 0; start < drafts.length; start += 15) {
         const batch = drafts.slice(start, start + 15).map(row => {
@@ -65,6 +70,7 @@ export default function CCCDPage() {
         }
       }
       setRows(drafts);
+      setSelectedIndex(0);
       setStatus(`Hoàn tất CCCD: ${drafts.length} hồ sơ. M1/M2 chỉ xử lý Số CCCD, Ngày cấp, Nơi cấp.`);
     } catch (error: any) {
       setStatus(`Lỗi: ${error?.message || "Không xử lý được PDF."}`);
@@ -73,6 +79,14 @@ export default function CCCDPage() {
 
   function updateRow(index: number, field: keyof typeof empty, value: string) {
     setRows(current => current.map((row, i) => i === index ? { ...row, [field]: value } : row));
+  }
+
+  function chooseModel(index: number, model: "m1" | "m2") {
+    setRows(current => current.map((row, i) => {
+      if (i !== index) return row;
+      const result = row[model] || {};
+      return { ...row, selected: model, soCCCD: result.soCCCD || row.soCCCD, ngayCap: result.ngayCap || row.ngayCap, noiCap: result.noiCap || row.noiCap };
+    }));
   }
 
   function exportExcel() {
@@ -92,13 +106,14 @@ export default function CCCDPage() {
       </div>
       <div className={`cccdStatus ${loading ? "working" : rows.length ? "success" : ""}`}><span className="cccdStatusDot"/><span>{status}</span></div>
     </section>
-    {rows.length > 0 && <section className="cccdResults"><div className="cccdResultsHead"><div><div className="cccdEyebrow">KẾT QUẢ TRÍCH XUẤT</div><h2>{rows.length} hồ sơ</h2><p>Chọn kết quả M1/M2, sau đó kiểm tra hoặc chỉnh sửa các ô trước khi xuất.</p></div><button className="cccdExport" onClick={exportExcel}>⇩ Xuất Excel</button></div>
-      <div className="cccdTableWrap"><table className="cccdTable"><thead><tr>{["Hồ sơ", "Nguồn", "Số CCCD", "Ngày cấp", "Nơi cấp", "Đối chiếu M1 / M2"].map(h => <th key={h}>{h}</th>)}</tr></thead>
-      <tbody>{rows.map((row, index) => <tr key={row.segment_index}>
-        <td><span className="cccdRecord">{String(index + 1).padStart(2, "0")}</span></td><td><select className="cccdModelSelect" value={row.selected} onChange={e => setRows(all => all.map((item, i) => i === index ? { ...item, selected: e.target.value as "m1" | "m2", soCCCD: item[e.target.value as "m1" | "m2"]?.soCCCD || item.soCCCD, ngayCap: item[e.target.value as "m1" | "m2"]?.ngayCap || item.ngayCap, noiCap: item[e.target.value as "m1" | "m2"]?.noiCap || item.noiCap } : item))}><option value="m1">M1</option><option value="m2">M2</option></select></td>
-        {["soCCCD", "ngayCap", "noiCap"].map(key => <td key={key}><input className="cccdInput" aria-label={key} value={row[key as keyof typeof empty]} onChange={e => updateRow(index, key as keyof typeof empty, e.target.value)} /></td>)}
-        <td><div className="cccdCompare"><span><b>M1</b> {row.m1?.available === false ? row.m1.error : row.m1?.soCCCD || "Chưa đọc được"}</span><span><b>M2</b> {row.m2?.available === false ? row.m2.error : row.m2?.soCCCD || "Chưa đọc được"}</span></div></td>
-      </tr>)}</tbody></table></div>
+    {rows.length > 0 && <section className="cccdWorkspace">
+      <aside className="cccdList"><div className="cccdListHead">Danh sách <b>({rows.length})</b></div><div className="cccdListItems">{rows.map((row, index) => <button key={row.segment_index} className={`cccdListItem ${selectedIndex === index ? "selected" : ""}`} onClick={() => setSelectedIndex(index)}><span>{row.soCCCD || `Hồ sơ ${String(index + 1).padStart(2, "0")}`}</span><small>Trang {row.pageNumber}</small></button>)}</div></aside>
+      <section className="cccdPdf"><div className="cccdPdfHead"><b>Phiếu khám gốc</b><span>Hồ sơ {selectedIndex + 1}/{rows.length} · trang {rows[selectedIndex]?.pageNumber}</span></div>{pdfUrl && <iframe key={`${pdfUrl}-${rows[selectedIndex]?.pageNumber}`} title="PDF phiếu khám để đối chiếu" src={`${pdfUrl}#page=${rows[selectedIndex]?.pageNumber}&zoom=page-width`} />}</section>
+      <section className="cccdDetail"><div className="cccdDetailHead"><span>Chi tiết CCCD</span><small>Hồ sơ {selectedIndex + 1}</small></div>{rows[selectedIndex] && <div className="cccdDetailBody"><div className="cccdChoice"><button className={rows[selectedIndex].selected === "m1" ? "chosen" : ""} onClick={() => chooseModel(selectedIndex, "m1")}>Chọn kết quả M1<br/>cho hồ sơ này</button><button className={rows[selectedIndex].selected === "m2" ? "chosen" : ""} onClick={() => chooseModel(selectedIndex, "m2")}>Chọn kết quả M2<br/>cho hồ sơ này</button></div>
+        {[...["soCCCD", "ngayCap", "noiCap"]].map(key => <label className="cccdDetailField" key={key}>{key === "soCCCD" ? "SỐ CCCD" : key === "ngayCap" ? "NGÀY CẤP" : "NƠI CẤP"}<textarea rows={2} value={rows[selectedIndex][key as keyof typeof empty]} onChange={e => updateRow(selectedIndex, key as keyof typeof empty, e.target.value)} /></label>)}
+        <div className="cccdModelCards"><div><b>M1</b><span>{rows[selectedIndex].m1?.available === false ? rows[selectedIndex].m1.error : rows[selectedIndex].m1?.soCCCD || "Chưa đọc được"}</span></div><div><b>M2</b><span>{rows[selectedIndex].m2?.available === false ? rows[selectedIndex].m2.error : rows[selectedIndex].m2?.soCCCD || "Chưa đọc được"}</span></div></div>
+        <button className="cccdExport" onClick={exportExcel}>⇩ Xuất Excel · {rows.length} hồ sơ</button>
+      </div>}</section>
     </section>}
   </main>;
 }
