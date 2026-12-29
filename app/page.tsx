@@ -155,23 +155,46 @@ function syncClinicalClassification(patient: any, changedKey?: string) {
   }
 }
 
-function isTenOutOfTen(value: unknown) {
-  return /(^|[^0-9])10\s*\/\s*10([^0-9]|$)/.test(String(value ?? ""));
+function parseVisionScore(value: unknown) {
+  const match = String(value ?? "").replace(/,/g, ".").trim().match(/^(\d+(?:\.\d+)?)(?:\s*\/\s*10)?$/);
+  if (!match) return null;
+  const score = Number(match[1]);
+  return Number.isFinite(score) ? score : null;
 }
 
-function syncCorrectedVision(patient: any, changedKey?: string) {
-  const visionPairs: Array<[string, string]> = [
-    ["KHONG_KINH_MAT_PHAI", "CO_KINH_MAT_PHAI"],
-    ["KHONG_KINH_MAT_TRAI", "CO_KINH_MAT_TRAI"]
-  ];
+function syncEyeClassification(patient: any, changedKey?: string) {
+  const eyeKeys = new Set([
+    "KHONG_KINH_MAT_PHAI", "KHONG_KINH_MAT_TRAI",
+    "CO_KINH_MAT_PHAI", "CO_KINH_MAT_TRAI",
+    "BENH_KHAC_MAT", "KHAM_MAT_PL"
+  ]);
+  if (changedKey && !eyeKeys.has(changedKey)) return;
 
-  for (const [withoutGlassesKey, withGlassesKey] of visionPairs) {
-    if (changedKey && changedKey !== withoutGlassesKey && changedKey !== withGlassesKey) continue;
-    if (isTenOutOfTen(patient[withoutGlassesKey]?.final) && (!changedKey || changedKey === withoutGlassesKey)) {
-      // 10/10 khi không kính nghĩa là không cần kết quả ở cột có kính;
-      // không chuyển ô này thành "Bình thường".
-      setAgreedField(patient, withGlassesKey, "");
-    }
+  const rightWithoutGlasses = parseVisionScore(patient.KHONG_KINH_MAT_PHAI?.final);
+  const leftWithoutGlasses = parseVisionScore(patient.KHONG_KINH_MAT_TRAI?.final);
+  const rightLow = rightWithoutGlasses !== null && rightWithoutGlasses < 9;
+  const leftLow = leftWithoutGlasses !== null && leftWithoutGlasses < 9;
+  const hasWithGlassesResult = Boolean(
+    String(patient.CO_KINH_MAT_PHAI?.final ?? "").trim() ||
+    String(patient.CO_KINH_MAT_TRAI?.final ?? "").trim()
+  );
+  const bothWithoutGlassesNormal =
+    rightWithoutGlasses !== null && leftWithoutGlasses !== null && !rightLow && !leftLow;
+
+  if (rightLow && leftLow) {
+    setAgreedField(patient, "BENH_KHAC_MAT", "Hai mắt tật khúc xạ");
+  } else if (rightLow) {
+    setAgreedField(patient, "BENH_KHAC_MAT", "Mắt phải tật khúc xạ");
+  } else if (leftLow) {
+    setAgreedField(patient, "BENH_KHAC_MAT", "Mắt trái tật khúc xạ");
+  }
+
+  if (bothWithoutGlassesNormal && !hasWithGlassesResult) {
+    setAgreedField(patient, "KHAM_MAT_PL", "1");
+  } else if (rightLow || leftLow || hasWithGlassesResult) {
+    const currentClassification = String(patient.KHAM_MAT_PL?.final ?? "").trim();
+    const isAlreadyNonNormal = /^(2|3|4|5|II|III|IV|V)$/i.test(currentClassification.replace(/\s+/g, ""));
+    setAgreedField(patient, "KHAM_MAT_PL", isAlreadyNonNormal ? currentClassification : "2");
   }
 }
 
@@ -1115,7 +1138,7 @@ export default function OCRPage() {
         });
         if (docType === "ADULT_18") {
           syncClinicalClassification(patientReconciled);
-          syncCorrectedVision(patientReconciled);
+          syncEyeClassification(patientReconciled);
           rebuildDentalSummary(patientReconciled);
         }
         calculateBodyMetrics(patientReconciled, docType);
@@ -1211,7 +1234,7 @@ export default function OCRPage() {
 
       if (docType === "ADULT_18") {
         syncClinicalClassification(selectedPatient);
-        syncCorrectedVision(selectedPatient);
+        syncEyeClassification(selectedPatient);
         rebuildDentalSummary(selectedPatient);
       }
       calculateBodyMetrics(selectedPatient, docType);
@@ -1254,9 +1277,10 @@ export default function OCRPage() {
       }
 
       if (docType === "ADULT_18" && [
-        "KHONG_KINH_MAT_PHAI", "KHONG_KINH_MAT_TRAI", "CO_KINH_MAT_PHAI", "CO_KINH_MAT_TRAI"
+        "KHONG_KINH_MAT_PHAI", "KHONG_KINH_MAT_TRAI", "CO_KINH_MAT_PHAI", "CO_KINH_MAT_TRAI",
+        "KHAM_MAT_PL"
       ].includes(key)) {
-        syncCorrectedVision(updated[patientIndex], key);
+        syncEyeClassification(updated[patientIndex], key);
       }
 
       // Khi sửa Số khám bệnh của hồ sơ đầu tiên, sinh lại dãy số cho các hồ sơ sau.
