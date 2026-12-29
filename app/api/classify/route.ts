@@ -13,6 +13,13 @@ function isQuotaExhaustion(status: number, data: any) {
   return status === 429 || /RESOURCE_EXHAUSTED|quota(?:\s+|_).*?(?:exceed|exhaust)|rate limit/i.test(details);
 }
 
+function shouldFallbackKey3(status: number, data: any) {
+  const details = `${data?.error?.status || ""} ${data?.error?.message || ""}`;
+  return isQuotaExhaustion(status, data) ||
+    [429, 500, 502, 503, 504].includes(status) ||
+    /high demand|overloaded|temporarily unavailable|service unavailable|try again later/i.test(details);
+}
+
 type ExcludedPage = { page: number; type: "LAB" | "ATTACHMENT" };
 type PatientClassification = {
   segment_index: number;
@@ -394,8 +401,8 @@ BỔ SUNG NHẬN DIỆN PHIẾU NGƯỜI LỚN:
     });
     let modelData = await modelResponse.json();
     let geminiWaitMs = Date.now() - modelStartedAt;
-    if (isQuotaExhaustion(modelResponse.status, modelData)) {
-      console.warn("[KSK KEY3 Model Fallback] Quota/rate limit on primary model", {
+    if (shouldFallbackKey3(modelResponse.status, modelData)) {
+      console.warn("[KSK KEY3 Model Fallback] Primary model unavailable/high demand; switching model", {
         primaryModelName: MODEL_NAME,
         fallbackModelName: FALLBACK_MODEL_NAME,
         httpStatus: modelResponse.status,
