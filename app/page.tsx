@@ -2151,10 +2151,13 @@ async function exportToExcel() {
                ref={formScrollRef} 
                style={{ flex: 1, overflowY: "auto", padding: "15px", display: "flex", flexDirection: "column", gap: "15px" }}
              >
-               {Object.keys(currentPatientData || {}).map(key => {
+               {Array.from(new Set([
+                 ...Object.keys(currentPatientData || {}),
+                 "SO_CCCD", "NGAYCAP_CCCD", "NOICAP_CCCD"
+               ])).map(key => {
                  if (key === "_id" || key === "patientImages" || key === "_groupingWarning") return null;
                  if (docType === "ADULT_18" && (ADMINISTRATIVE_FIELDS.has(key) || !ADULT_CLINICAL_FIELD_SET.has(key))) return null;
-                 const field = currentPatientData[key];
+                 const field = currentPatientData[key] || { m1: "", m2: "", final: "", status: "PARTIAL" };
                  const isAgreed = field?.status === "AGREED";
                  const isPartial = field?.status === "PARTIAL";
 
@@ -2166,7 +2169,7 @@ async function exportToExcel() {
                      border: isAgreed ? "none" : (isPartial ? "1px solid #fbbf24" : "1px solid #fca5a5")
                    }}>
                      <label style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", fontWeight: "bold", color: "#4b5563", marginBottom: "8px" }}>
-                       {docType === "STUDENT" ? (STUDENT_FIELD_LABELS[key] || key) : key}
+                       {docType === "STUDENT" ? (STUDENT_FIELD_LABELS[key] || key) : ({ SO_CCCD: "Số CCCD", NGAYCAP_CCCD: "Ngày cấp CCCD", NOICAP_CCCD: "Nơi cấp CCCD" } as Record<string, string>)[key] || key}
                        {!isAgreed && (
                          <span style={{ color: isPartial ? "#b45309" : "#ef4444", fontSize: "11px", fontWeight: "bold" }}>
                            {isPartial ? "Thiếu model" : "Bất đồng"}
