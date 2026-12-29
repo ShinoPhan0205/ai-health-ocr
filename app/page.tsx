@@ -1193,6 +1193,32 @@ export default function OCRPage() {
     });
   }
 
+  function handleSelectModelForPatient(modelKey: "m1" | "m2") {
+    setReconciledData(previous => previous.map((patient, index) => {
+      if (index !== patientIndex) return patient;
+
+      const selectedPatient: PatientData = { ...patient };
+      Object.keys(selectedPatient).forEach(key => {
+        const field = selectedPatient[key];
+        if (!field || typeof field !== "object" || !("m1" in field) || !("m2" in field)) return;
+
+        selectedPatient[key] = {
+          ...field,
+          final: String(field[modelKey] ?? ""),
+          status: "AGREED" as const
+        };
+      });
+
+      if (docType === "ADULT_18") {
+        syncClinicalClassification(selectedPatient);
+        syncCorrectedVision(selectedPatient);
+        rebuildDentalSummary(selectedPatient);
+      }
+      calculateBodyMetrics(selectedPatient, docType);
+      return selectedPatient;
+    }));
+  }
+
   function handleFieldChange(key: string, newValue: string, fillEmpty = false) {
     setReconciledData(previous => {
       const updated = previous.map((patient, index) => {
@@ -2078,6 +2104,22 @@ async function exportToExcel() {
              <h3 style={{ padding: "15px", margin: 0, borderBottom: "1px solid #e5e7eb", background: "#f9fafb", color: "#1f2937" }}>
                Chi tiết: {patientName}
              </h3>
+             <div style={{ padding: "10px 15px", borderBottom: "1px solid #e5e7eb", background: "#fff", display: "flex", gap: "8px", flexWrap: "wrap" }}>
+               <button
+                 type="button"
+                 onClick={() => handleSelectModelForPatient("m1")}
+                 style={{ flex: 1, minWidth: "150px", padding: "8px 10px", border: "1px solid #93c5fd", borderRadius: "6px", background: "#eff6ff", color: "#1d4ed8", cursor: "pointer", fontWeight: "bold" }}
+               >
+                 Chọn kết quả M1 cho hồ sơ này
+               </button>
+               <button
+                 type="button"
+                 onClick={() => handleSelectModelForPatient("m2")}
+                 style={{ flex: 1, minWidth: "150px", padding: "8px 10px", border: "1px solid #a5b4fc", borderRadius: "6px", background: "#eef2ff", color: "#4338ca", cursor: "pointer", fontWeight: "bold" }}
+               >
+                 Chọn kết quả M2 cho hồ sơ này
+               </button>
+             </div>
              <div 
                ref={formScrollRef} 
                style={{ flex: 1, overflowY: "auto", padding: "15px", display: "flex", flexDirection: "column", gap: "15px" }}
