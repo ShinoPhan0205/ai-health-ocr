@@ -1198,3 +1198,16 @@ export async function renderSelectedPdfPages(
 
   return output;
 }
+
+/** Render toàn bộ trang PDF cho các công cụ trích xuất tài liệu độc lập như CCCD. */
+export async function renderAllPdfPages(
+  file: File,
+  onProgress?: (processedPages: number, totalPages: number) => void
+): Promise<ValidPage[]> {
+  const pdfBytes = await file.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({ data: pdfBytes });
+  const pdf = await loadingTask.promise;
+  const pageNumbers = Array.from({ length: pdf.numPages }, (_, index) => index + 1);
+  await loadingTask.destroy();
+  return renderSelectedPdfPages(file, pageNumbers, onProgress);
+}

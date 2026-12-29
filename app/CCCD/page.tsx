@@ -1,0 +1,104 @@
+"use client";
+
+import { useState } from "react";
+import * as XLSX from "xlsx";
+import { upload } from "@vercel/blob/client";
+import { compressPdfForClassification, renderSelectedPdfPages, ValidPage } from "../../lib/pdfProcessor";
+
+type Row = { segment_index: number; soCCCD: string; ngayCap: string; noiCap: string; m1: any; m2: any; selected: "m1" | "m2" };
+const empty = { soCCCD: "", ngayCap: "", noiCap: "" };
+
+export default function CCCDPage() {
+  const [rows, setRows] = useState<Row[]>([]);
+  const [status, setStatus] = useState("Chưa có PDF phiếu khám được tải lên.");
+  const [loading, setLoading] = useState(false);
+  const [fileName, setFileName] = useState("");
+  const [docType, setDocType] = useState<"ADULT_18" | "STUDENT">("ADULT_18");
+
+  async function handleFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setLoading(true); setRows([]); setFileName(file.name);
+    try {
+      setStatus("Đang nén PDF cho Key 3...");
+      const compressed = await compressPdfForClassification(file);
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/\.pdf$/i, "") || "cccd";
+      const blob = await upload(`ksk-temp/${crypto.randomUUID()}-${safeName}.pdf`, compressed.file, {
+        access: "private", contentType: "application/pdf", handleUploadUrl: "/api/blob/upload", multipart: true
+      });
+      setStatus("Key 3 đang phân loại PDF...");
+      const classified = await fetch("/api/classify", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pathname: blob.pathname, totalPages: compressed.totalPages, docType })
+      });
+      const classificationData = await classified.json();
+      if (!classified.ok) throw new Error(classificationData?.error || "Key 3 không phân loại được PDF.");
+      const classification = classificationData.classification;
+      if (classification?.status !== "OK" || !Array.isArray(classification.patients)) throw new Error("Kết quả phân loại Key 3 không hợp lệ.");
+      const pageNumbers = classification.patients.map((p: any) => Number(p.main_exam_pages?.[0])).filter(Number.isInteger);
+      if (!pageNumbers.length) throw new Error("Key 3 không tìm thấy trang đầu hồ sơ để đọc CCCD.");
+      setStatus(`Key 3 phân loại xong ${pageNumbers.length} hồ sơ. Đang render trang đầu từng hồ sơ...`);
+      const pages = await renderSelectedPdfPages(file, pageNumbers);
+      const pageByNumber = new Map<number, ValidPage>(pages.map(page => [page.pageNumber, page]));
+      const drafts: Row[] = classification.patients.map((patient: any) => ({
+        segment_index: Number(patient.segment_index), ...empty, m1: null, m2: null, selected: "m1"
+      }));
+      for (let start = 0; start < drafts.length; start += 15) {
+        const batch = drafts.slice(start, start + 15).map(row => {
+          const pageNumber = Number(classification.patients[row.segment_index]?.main_exam_pages?.[0]);
+          const page = pageByNumber.get(pageNumber);
+          if (!page) throw new Error(`Không render được trang ${pageNumber} của hồ sơ ${row.segment_index + 1}.`);
+          return { segment_index: row.segment_index, base64: page.base64 };
+        });
+        setStatus(`M1/M2 đang đọc riêng 3 trường CCCD — hồ sơ ${start + 1}-${Math.min(start + 15, drafts.length)}/${drafts.length}...`);
+        const response = await fetch("/api/cccd", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ records: batch }) });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data?.error || "Không đọc được CCCD.");
+        for (const model of ["m1", "m2"] as const) {
+          const results = new Map((data[model]?.records || []).map((item: any) => [Number(item.segment_index), item]));
+          for (const row of drafts.slice(start, start + 15)) row[model] = results.get(row.segment_index) || null;
+        }
+        for (const row of drafts.slice(start, start + 15)) {
+          const a = row.m1 || {}; const b = row.m2 || {};
+          row.soCCCD = a.soCCCD || b.soCCCD || ""; row.ngayCap = a.ngayCap || b.ngayCap || ""; row.noiCap = a.noiCap || b.noiCap || "";
+          if (!data.m1?.available && data.m2?.available) row.selected = "m2";
+        }
+      }
+      setRows(drafts);
+      setStatus(`Hoàn tất CCCD: ${drafts.length} hồ sơ. M1/M2 chỉ xử lý Số CCCD, Ngày cấp, Nơi cấp.`);
+    } catch (error: any) {
+      setStatus(`Lỗi: ${error?.message || "Không xử lý được PDF."}`);
+    } finally { setLoading(false); event.target.value = ""; }
+  }
+
+  function updateRow(index: number, field: keyof typeof empty, value: string) {
+    setRows(current => current.map((row, i) => i === index ? { ...row, [field]: value } : row));
+  }
+
+  function exportExcel() {
+    const ws = XLSX.utils.aoa_to_sheet([["Số CCCD", "Ngày cấp", "Nơi cấp"], ...rows.map(row => [row.soCCCD, row.ngayCap, row.noiCap])]);
+    ws["!cols"] = [{ wch: 20 }, { wch: 18 }, { wch: 48 }];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "CCCD");
+    const baseName = fileName.replace(/\.pdf$/i, "").replace(/[\\/:*?"<>|]+/g, "_") || "ket-qua";
+    XLSX.writeFile(wb, `form-xuat-CCCD-${baseName}.xlsx`);
+  }
+
+  return <main className="cccdPage">
+    <header className="cccdHeader"><div><div className="cccdEyebrow">CÔNG CỤ BỔ TRỢ</div><h1>Trích xuất thông tin CCCD</h1><p>Tách riêng dữ liệu định danh từ phiếu khám — không ảnh hưởng quy trình xử lý chính.</p></div></header>
+    <section className="cccdUploadCard">
+      <div className="cccdCardTitle"><div><h2>Tải phiếu khám</h2><p>Key 3 phân loại hồ sơ, M1 và M2 chỉ đọc ba trường CCCD.</p></div><span className="cccdPrivacy">🔒 Xử lý riêng</span></div>
+      <div className="cccdControls"><label className="cccdSelectLabel">Loại phiếu<select value={docType} onChange={e => setDocType(e.target.value as typeof docType)} disabled={loading}><option value="ADULT_18">Người lớn</option><option value="STUDENT">Học sinh</option></select></label>
+        <label className={`cccdDrop ${loading ? "isLoading" : ""}`}><span className="cccdUploadIcon">↑</span><span><b>{loading ? "Đang xử lý PDF..." : "Chọn PDF phiếu khám"}</b><small>Định dạng PDF · tải lên riêng cho công cụ này</small></span><input type="file" accept="application/pdf" onChange={handleFile} disabled={loading} hidden /></label>
+      </div>
+      <div className={`cccdStatus ${loading ? "working" : rows.length ? "success" : ""}`}><span className="cccdStatusDot"/><span>{status}</span></div>
+    </section>
+    {rows.length > 0 && <section className="cccdResults"><div className="cccdResultsHead"><div><div className="cccdEyebrow">KẾT QUẢ TRÍCH XUẤT</div><h2>{rows.length} hồ sơ</h2><p>Chọn kết quả M1/M2, sau đó kiểm tra hoặc chỉnh sửa các ô trước khi xuất.</p></div><button className="cccdExport" onClick={exportExcel}>⇩ Xuất Excel</button></div>
+      <div className="cccdTableWrap"><table className="cccdTable"><thead><tr>{["Hồ sơ", "Nguồn", "Số CCCD", "Ngày cấp", "Nơi cấp", "Đối chiếu M1 / M2"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+      <tbody>{rows.map((row, index) => <tr key={row.segment_index}>
+        <td><span className="cccdRecord">{String(index + 1).padStart(2, "0")}</span></td><td><select className="cccdModelSelect" value={row.selected} onChange={e => setRows(all => all.map((item, i) => i === index ? { ...item, selected: e.target.value as "m1" | "m2", soCCCD: item[e.target.value as "m1" | "m2"]?.soCCCD || item.soCCCD, ngayCap: item[e.target.value as "m1" | "m2"]?.ngayCap || item.ngayCap, noiCap: item[e.target.value as "m1" | "m2"]?.noiCap || item.noiCap } : item))}><option value="m1">M1</option><option value="m2">M2</option></select></td>
+        {["soCCCD", "ngayCap", "noiCap"].map(key => <td key={key}><input className="cccdInput" aria-label={key} value={row[key as keyof typeof empty]} onChange={e => updateRow(index, key as keyof typeof empty, e.target.value)} /></td>)}
+        <td><div className="cccdCompare"><span><b>M1</b> {row.m1?.available === false ? row.m1.error : row.m1?.soCCCD || "Chưa đọc được"}</span><span><b>M2</b> {row.m2?.available === false ? row.m2.error : row.m2?.soCCCD || "Chưa đọc được"}</span></div></td>
+      </tr>)}</tbody></table></div>
+    </section>}
+  </main>;
+}
