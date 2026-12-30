@@ -269,11 +269,22 @@ function parsePositiveNumber(value: string) {
   return Number.isFinite(number) && number > 0 ? number : null;
 }
 
+function isPregnancyBmiValue(value: string) {
+  const normalized = String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("vi-VN");
+  return /\bco\s+thai\b/.test(normalized) || /\bthai\s*\d+\s*tuan\b/.test(normalized);
+}
+
 function calculateBodyMetrics(patient: any, docType: string, changedKey?: string) {
   const keys = docType === "ADULT_18"
     ? { height: "CHIEU_CAO", weight: "CAN_NANG", bmi: "CHI_SO_BMI" }
     : { height: "height", weight: "weight", bmi: "bmi" };
   const read = (key: string) => String(patient[key]?.final ?? "").trim();
+  // Trên một số phiếu, ô BMI được dùng để ghi tình trạng thai kỳ (ví dụ "Có thai 12 tuần").
+  // Đây là dữ liệu có ý nghĩa, không phải BMI thiếu số; không parse hoặc ghi đè bằng phép tính.
+  if (isPregnancyBmiValue(read(keys.bmi))) return;
   let height = parsePositiveNumber(read(keys.height));
   let weight = parsePositiveNumber(read(keys.weight));
   let bmi = parsePositiveNumber(read(keys.bmi));
