@@ -715,6 +715,16 @@ console.log(
           p[key] = canonicalizeDentalText(p[key]);
         });
 
+        // Chuẩn hóa các cách ghi sản khoa phổ biến, giữ nguyên các mã PARA (0000, 1001...).
+        const normalizeObstetricText = (value: unknown) => String(value ?? "")
+          .replace(/\bST\b/gi, "Sinh thường")
+          .replace(/\bSM\b/gi, "Sinh mổ")
+          .replace(/\s*[,;]\s*/g, "; ")
+          .trim();
+        ["TSBT_THAI_SAN", "KET_QUA_KHAM_SAN_PHU_KHOA"].forEach(key => {
+          p[key] = normalizeObstetricText(p[key]);
+        });
+
         // Nếu Gemini đưa mã răng Rxx nhầm sang trường Mắt, chuyển nội dung răng
         // về Răng-Hàm-Mặt và không để lại chẩn đoán răng trong chuyên khoa Mắt.
         const eyeFinding = String(p["BENH_KHAC_MAT"] ?? "").trim();
@@ -789,6 +799,18 @@ console.log(
           "HAM_TREN", "HAM_DUOI", "BENH_KHAC_RANG_HAM_MAT", "KET_QUA_KHAM_SAN_PHU_KHOA",
           "CAC_BENH_TAT_NEU_CO"
         ];
+        // Giữ kết luận viết tay AI đã đọc, đồng thời bổ sung các phát hiện chuyên khoa
+        // bị bỏ sót ở ô kết luận chung. Chỉ ghép nội dung cụ thể, bỏ mục trống/bình thường/trùng lặp.
+        const conclusionItems = [String(p["KET_LUAN_BENH"] ?? "").trim()];
+        for (const key of abnormalFindingKeys) {
+          const value = String(p[key] ?? "").trim();
+          if (value && !isClearlyNormal(value) && !isNegativeOnly(value)) conclusionItems.push(value);
+        }
+        const uniqueConclusionItems = Array.from(new Set(conclusionItems
+          .flatMap(value => value.split(/[;\n]+/))
+          .map(value => value.trim())
+          .filter(value => value && !isClearlyNormal(value) && !isNegativeOnly(value))));
+        if (uniqueConclusionItems.length) p["KET_LUAN_BENH"] = uniqueConclusionItems.join("\n");
         const hasSpecificFinding = abnormalFindingKeys.some(key => {
           const value = String(p[key] ?? "").trim();
           return !!value && !isClearlyNormal(value) && !isNegativeOnly(value);

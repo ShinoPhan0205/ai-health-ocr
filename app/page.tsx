@@ -180,13 +180,23 @@ function syncEyeClassification(patient: any, changedKey?: string) {
   );
   const bothWithoutGlassesNormal =
     rightWithoutGlasses !== null && leftWithoutGlasses !== null && !rightLow && !leftLow;
+  const currentEyeFinding = String(patient.BENH_KHAC_MAT?.final ?? "").trim();
 
   if (rightLow && leftLow) {
-    setAgreedField(patient, "BENH_KHAC_MAT", "Hai mắt tật khúc xạ");
+    const generated = "Hai mắt tật khúc xạ";
+    setAgreedField(patient, "BENH_KHAC_MAT", currentEyeFinding && !/tật khúc xạ/i.test(currentEyeFinding) ? `${generated}; ${currentEyeFinding}` : generated);
   } else if (rightLow) {
-    setAgreedField(patient, "BENH_KHAC_MAT", "Mắt phải tật khúc xạ");
+    const generated = "Mắt phải tật khúc xạ";
+    setAgreedField(patient, "BENH_KHAC_MAT", currentEyeFinding && !/tật khúc xạ/i.test(currentEyeFinding) ? `${generated}; ${currentEyeFinding}` : generated);
   } else if (leftLow) {
-    setAgreedField(patient, "BENH_KHAC_MAT", "Mắt trái tật khúc xạ");
+    const generated = "Mắt trái tật khúc xạ";
+    setAgreedField(patient, "BENH_KHAC_MAT", currentEyeFinding && !/tật khúc xạ/i.test(currentEyeFinding) ? `${generated}; ${currentEyeFinding}` : generated);
+  } else if (bothWithoutGlassesNormal) {
+    // 9/10 hoặc 10/10 hai mắt không kính không tự sinh bệnh mắt.
+    // Chỉ bỏ kết luận tật khúc xạ do quy tắc cũ sinh ra; giữ bệnh mắt khác do bác sĩ ghi.
+    if (!currentEyeFinding || /tật khúc xạ/i.test(currentEyeFinding)) {
+      setAgreedField(patient, "BENH_KHAC_MAT", "Bình thường");
+    }
   }
 
   if (bothWithoutGlassesNormal && !hasWithGlassesResult) {
