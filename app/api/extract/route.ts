@@ -276,6 +276,17 @@ NGUYÊN TẮC ĐỌC PHIẾU NGƯỜI LỚN VỚI BỐ CỤC KHÔNG ĐỒNG NH�
 `;
     }
 
+    if (docType === "ADULT_18") {
+      prompt += `
+
+QUY TẮC RIÊNG CHO KET_LUAN_BENH VÀ CAC_BENH_TAT_NEU_CO:
+- Đọc trực tiếp vùng kết luận trên PDF trước, bao gồm chữ viết tay, dấu mộc và ghi chú bác sĩ. KET_LUAN_BENH phải phản ánh nội dung thực tế ở vùng kết luận; không tự tạo danh sách bằng cách chép toàn bộ các trường chuyên khoa lên đây.
+- Không đối chiếu ngược hoặc bổ sung từ các trường khám chuyên khoa, tiền sử hay thuốc đang điều trị. Không suy ra kết luận từ những trường đó.
+- Chỉ chuẩn hóa nội dung đọc được ngay trong vùng kết luận theo các mẫu đã cho: “thừa cân”; “thiếu máu đẳng sắc nhẹ”; “mất răng” kèm số răng; “chân răng” kèm số răng; “mổ lấy thai” kèm số lần. Nếu nội dung ghi tay không khớp mẫu, giữ nguyên ý đọc được, không ép vào mẫu gần giống.
+- Mỗi phát hiện chỉ ghi một lần; các phát hiện độc lập trong vùng kết luận đặt trên dòng riêng. Không thêm bệnh nền nếu vùng kết luận không ghi.
+`;
+    }
+
     // Thêm responseSchema cho ADULT_18 để Gemini ép khung JSON chuẩn 100%, chống lỗi gãy mảng hoặc mất dữ liệu ở người cuối
       responseSchema = {
         type: "ARRAY",
@@ -802,71 +813,8 @@ console.log(
           "HAM_TREN", "HAM_DUOI", "BENH_KHAC_RANG_HAM_MAT", "KET_QUA_KHAM_SAN_PHU_KHOA",
           "CAC_BENH_TAT_NEU_CO"
         ];
-        // Giữ kết luận viết tay AI đã đọc, đồng thời bổ sung các phát hiện chuyên khoa
-        // bị bỏ sót ở ô kết luận chung. Chỉ ghép nội dung cụ thể, bỏ mục trống/bình thường/trùng lặp.
-        const conclusionItems = [String(p["KET_LUAN_BENH"] ?? "").trim()];
-        for (const key of abnormalFindingKeys) {
-          const value = String(p[key] ?? "").trim();
-          if (value && !isClearlyNormal(value) && !isNegativeOnly(value)) conclusionItems.push(value);
-        }
-        const normalizeConclusionForMatch = (value: string) => value
-          .normalize("NFD")
-          .replace(/[\u0300-\u036f]/g, "")
-          .toLocaleLowerCase("vi-VN")
-          .replace(/\br\s*(\d{2})\b/g, " rang $1")
-          .replace(/\brang\s+r?\s*(\d{2})\b/g, " rang $1")
-          .replace(/\bmat\s+(?:phai|trai)\b/g, match => match.replace(/\s+/g, " "))
-          .replace(/[^a-z0-9]+/g, " ")
-          .trim()
-          .replace(/\s+/g, " ");
-        const findingFamily = (value: string) => {
-          const text = normalizeConclusionForMatch(value);
-          const families: Array<[RegExp, string]> = [
-            [/\bmat khuc xa\b|\btat khuc xa\b/, "eye-refraction"],
-            [/\bmat rang\b/, "tooth-loss"], [/\bchan rang\b/, "tooth-root"],
-            [/\bsau rang\b/, "tooth-caries"], [/\bnha chu\b|\bviem loi\b/, "periodontal"],
-            [/\bmo lay thai\b|\bde mo\b|\bsinh mo\b/, "cesarean"],
-            [/\bsinh thuong\b/, "vaginal-birth"],
-            [/\btang huyet ap\b|\bcao huyet ap\b/, "hypertension"],
-            [/\bhen suy\w*\b/, "asthma"], [/\btat\s+ca\w*\s*khuc\s*x\w*\b/, "eye-refraction"]
-          ];
-          return families.find(([pattern]) => pattern.test(text))?.[1] || "";
-        };
-        const findingAnchors = (value: string) => {
-          const text = normalizeConclusionForMatch(value);
-          return {
-            numbers: Array.from(text.matchAll(/\b\d+\b/g), match => match[0]).sort().join(","),
-            side: /\bhai mat\b/.test(text) ? "both" : /\bmat phai\b/.test(text) ? "right" : /\bmat trai\b/.test(text) ? "left" : "",
-            tokens: new Set(text.split(" ").filter(token => token.length > 2 && !["benh", "khac", "tinh", "trang", "hien", "tai", "ghi", "nhan"].includes(token)))
-          };
-        };
-        const sameFinding = (left: string, right: string) => {
-          const a = normalizeConclusionForMatch(left);
-          const b = normalizeConclusionForMatch(right);
-          if (!a || !b) return false;
-          if (a === b) return true;
-          const aa = findingAnchors(left);
-          const bb = findingAnchors(right);
-          // Không gộp nếu khác số răng/số liệu hoặc khác bên mắt.
-          if (aa.numbers !== bb.numbers || aa.side !== bb.side) return false;
-          const leftFamily = findingFamily(left);
-          const rightFamily = findingFamily(right);
-          if (leftFamily || rightFamily) return Boolean(leftFamily && leftFamily === rightFamily);
-          const overlap = [...aa.tokens].filter(token => bb.tokens.has(token)).length;
-          const dice = (2 * overlap) / Math.max(1, aa.tokens.size + bb.tokens.size);
-          return dice >= 0.9;
-        };
-        const uniqueConclusionItems: string[] = [];
-        for (const item of conclusionItems
-          .flatMap(value => value.split(/[;\n]+/))
-          .map(value => value.trim())
-          .filter(value => value && !isClearlyNormal(value) && !isNegativeOnly(value))) {
-          // Gộp theo cùng loại phát hiện và cùng vị trí/số liệu, không chỉ dựa vào độ giống cả câu.
-          if (!uniqueConclusionItems.some(existing => sameFinding(existing, item))) {
-            uniqueConclusionItems.push(item);
-          }
-        }
-        if (uniqueConclusionItems.length) p["KET_LUAN_BENH"] = uniqueConclusionItems.join("\n");
+        // Giữ nguyên KET_LUAN_BENH do model đọc trực tiếp từ phiếu; không tự ghép
+        // hoặc loại phát hiện ở backend để tránh lặp và tránh làm mất ý nghĩa ghi tay.
         const hasSpecificFinding = abnormalFindingKeys.some(key => {
           const value = String(p[key] ?? "").trim();
           return !!value && !isClearlyNormal(value) && !isNegativeOnly(value);
