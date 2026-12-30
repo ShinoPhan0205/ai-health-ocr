@@ -717,8 +717,11 @@ console.log(
 
         // Chuẩn hóa các cách ghi sản khoa phổ biến, giữ nguyên các mã PARA (0000, 1001...).
         const normalizeObstetricText = (value: unknown) => String(value ?? "")
-          .replace(/\bST\b/gi, "Sinh thường")
-          .replace(/\bSM\b/gi, "Sinh mổ")
+          // Giữ mã PARA nguyên trạng; chỉ mở rộng ký hiệu trong ngữ cảnh sản khoa.
+          .replace(/\bST\b(?:\s*(\d+)\s*(?:lần)?)?/gi, (_match, count) =>
+            `Sinh thường${count ? ` ${count} lần` : ""}`)
+          .replace(/(?:\bSM\b|đẻ\s+mổ|mổ(?:\s+lấy\s+thai)?)(?:\s*(\d+)\s*lần|\s+lần\s*(\d+))?/gi,
+            (_match, countAfter, countBefore) => `Mổ lấy thai ${countAfter || countBefore || "1"} lần`)
           .replace(/\s*[,;]\s*/g, "; ")
           .trim();
         ["TSBT_THAI_SAN", "KET_QUA_KHAM_SAN_PHU_KHOA"].forEach(key => {
@@ -810,33 +813,56 @@ console.log(
           .normalize("NFD")
           .replace(/[\u0300-\u036f]/g, "")
           .toLocaleLowerCase("vi-VN")
+          .replace(/\br\s*(\d{2})\b/g, " rang $1")
+          .replace(/\brang\s+r?\s*(\d{2})\b/g, " rang $1")
+          .replace(/\bmat\s+(?:phai|trai)\b/g, match => match.replace(/\s+/g, " "))
           .replace(/[^a-z0-9]+/g, " ")
           .trim()
           .replace(/\s+/g, " ");
-        const conclusionSimilarity = (left: string, right: string) => {
+        const findingFamily = (value: string) => {
+          const text = normalizeConclusionForMatch(value);
+          const families: Array<[RegExp, string]> = [
+            [/\bmat khuc xa\b|\btat khuc xa\b/, "eye-refraction"],
+            [/\bmat rang\b/, "tooth-loss"], [/\bchan rang\b/, "tooth-root"],
+            [/\bsau rang\b/, "tooth-caries"], [/\bnha chu\b|\bviem loi\b/, "periodontal"],
+            [/\bmo lay thai\b|\bde mo\b|\bsinh mo\b/, "cesarean"],
+            [/\bsinh thuong\b/, "vaginal-birth"],
+            [/\btang huyet ap\b|\bcao huyet ap\b/, "hypertension"],
+            [/\bhen suy\w*\b/, "asthma"], [/\btat\s+ca\w*\s*khuc\s*x\w*\b/, "eye-refraction"]
+          ];
+          return families.find(([pattern]) => pattern.test(text))?.[1] || "";
+        };
+        const findingAnchors = (value: string) => {
+          const text = normalizeConclusionForMatch(value);
+          return {
+            numbers: Array.from(text.matchAll(/\b\d+\b/g), match => match[0]).sort().join(","),
+            side: /\bhai mat\b/.test(text) ? "both" : /\bmat phai\b/.test(text) ? "right" : /\bmat trai\b/.test(text) ? "left" : "",
+            tokens: new Set(text.split(" ").filter(token => token.length > 2 && !["benh", "khac", "tinh", "trang", "hien", "tai", "ghi", "nhan"].includes(token)))
+          };
+        };
+        const sameFinding = (left: string, right: string) => {
           const a = normalizeConclusionForMatch(left);
           const b = normalizeConclusionForMatch(right);
-          if (!a || !b) return 0;
-          if (a === b || a.includes(b) || b.includes(a)) return 1;
-          const aTokens = new Set(a.split(" ").filter(token => token.length > 1));
-          const bTokens = new Set(b.split(" ").filter(token => token.length > 1));
-          const intersection = [...aTokens].filter(token => bTokens.has(token)).length;
-          const tokenDice = (2 * intersection) / Math.max(1, aTokens.size + bTokens.size);
-          const bigrams = (text: string) => new Set(Array.from({ length: Math.max(0, text.length - 1) }, (_, i) => text.slice(i, i + 2)));
-          const aBigrams = bigrams(a);
-          const bBigrams = bigrams(b);
-          const bigramIntersection = [...aBigrams].filter(pair => bBigrams.has(pair)).length;
-          const characterDice = (2 * bigramIntersection) / Math.max(1, aBigrams.size + bBigrams.size);
-          return Math.max(tokenDice, characterDice);
+          if (!a || !b) return false;
+          if (a === b) return true;
+          const aa = findingAnchors(left);
+          const bb = findingAnchors(right);
+          // Không gộp nếu khác số răng/số liệu hoặc khác bên mắt.
+          if (aa.numbers !== bb.numbers || aa.side !== bb.side) return false;
+          const leftFamily = findingFamily(left);
+          const rightFamily = findingFamily(right);
+          if (leftFamily || rightFamily) return Boolean(leftFamily && leftFamily === rightFamily);
+          const overlap = [...aa.tokens].filter(token => bb.tokens.has(token)).length;
+          const dice = (2 * overlap) / Math.max(1, aa.tokens.size + bb.tokens.size);
+          return dice >= 0.9;
         };
         const uniqueConclusionItems: string[] = [];
         for (const item of conclusionItems
           .flatMap(value => value.split(/[;\n]+/))
           .map(value => value.trim())
           .filter(value => value && !isClearlyNormal(value) && !isNegativeOnly(value))) {
-          // 0.82 tránh lặp do câu tổng hợp và phát hiện chuyên khoa diễn đạt hơi khác,
-          // nhưng vẫn giữ các chẩn đoán riêng biệt có từ khóa/nội dung khác nhau.
-          if (!uniqueConclusionItems.some(existing => conclusionSimilarity(existing, item) >= 0.82)) {
+          // Gộp theo cùng loại phát hiện và cùng vị trí/số liệu, không chỉ dựa vào độ giống cả câu.
+          if (!uniqueConclusionItems.some(existing => sameFinding(existing, item))) {
             uniqueConclusionItems.push(item);
           }
         }
