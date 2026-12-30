@@ -689,6 +689,12 @@ console.log(
         ["BENH_KHAC_MAT", "KHAM_MAT_PL"],
         ["BENH_KHAC_TAI_MUI_HONG", "KHAM_TAI_MUI_HONG_PL"]
       ];
+      const blankDefaultsToNormal = new Set([
+        "NOI_KHOA_TUAN_HOAN", "NOI_KHOA_HO_HAP", "NOI_KHOA_TIEU_HOA",
+        "NOI_KHOA_THAN_TN_SD", "NOI_KHOA_NOI_TIET", "NOI_KHOA_CO_XUONG_KHOP",
+        "NOI_KHOA_THAN_KINH", "NOI_KHOA_TAM_THAN",
+        "KET_QUA_KHAM_NGOAI_KHOA", "KET_QUA_KHAM_DA_LIEU"
+      ]);
 
       cleanedPatients = validatedPatients.map((patient: any) => {
         const p = { ...patient };
@@ -727,14 +733,30 @@ console.log(
         });
 
         // Chuẩn hóa các cách ghi sản khoa phổ biến, giữ nguyên các mã PARA (0000, 1001...).
-        const normalizeObstetricText = (value: unknown) => String(value ?? "")
-          // Giữ mã PARA nguyên trạng; chỉ mở rộng ký hiệu trong ngữ cảnh sản khoa.
-          .replace(/\bST\b(?:\s*(\d+)\s*(?:lần)?)?/gi, (_match, count) =>
-            `Sinh thường${count ? ` ${count} lần` : ""}`)
-          .replace(/(?:\bSM\b|đẻ\s+mổ|mổ(?:\s+lấy\s+thai)?)(?:\s*(\d+)\s*lần|\s+lần\s*(\d+))?/gi,
-            (_match, countAfter, countBefore) => `Mổ lấy thai ${countAfter || countBefore || "1"} lần`)
-          .replace(/\s*[,;]\s*/g, "; ")
-          .trim();
+        const normalizeObstetricText = (value: unknown) => {
+          let text = String(value ?? "");
+          // Thay cả cụm sinh thường/đẻ thường, không chỉ thay riêng ký hiệu ST.
+          const vaginalPattern = /(?:\bST\b|\bsinh\s+thường|\bđẻ\s+thường)(?:\s*(?:lần\s*)?(\d{1,2}))?(?:\s*lần)?/gi;
+          text = text.replace(vaginalPattern, (_match, count) =>
+            `Sinh thường${count ? ` ${count} lần` : ""}`);
+
+          // Bắt trọn mọi cách ghi sinh mổ và số/năm đi kèm, ví dụ "Mổ đẻ 1",
+          // "SM 2018", "sinh mổ 2 lần"; không để sót chữ "đẻ" hay con số ở cuối.
+          const cesareanPattern = /(?:\bSM\b|\bsinh\s+mổ|\bmổ\s*(?:lấy\s*thai|đẻ)?|\bđẻ\s*mổ)(?:\s*(?:(?:lần|năm)\s*)?(\d{1,4}))?(?:\s*lần)?/gi;
+          const cesareanMatches = Array.from(text.matchAll(cesareanPattern));
+          if (cesareanMatches.length) {
+            const explicitCounts = cesareanMatches
+              .map(match => match[1] ? Number(match[1]) : null)
+              .filter((count): count is number => count !== null && count > 0 && count < 100);
+            const years = cesareanMatches
+              .map(match => match[1] ? Number(match[1]) : null)
+              .filter((year): year is number => year !== null && year >= 1900 && year <= 2100);
+            const count = years.length ? new Set(years).size : explicitCounts.length ? Math.max(...explicitCounts) : cesareanMatches.length;
+            text = text.replace(cesareanPattern, " ").replace(/\s*[,;]\s*/g, "; ").replace(/^[\s;,]+|[\s;,]+$/g, "");
+            text = [text, `Mổ lấy thai ${count} lần`].filter(Boolean).join("; ");
+          }
+          return text.replace(/\s*[,;]\s*/g, "; ").trim();
+        };
         ["TSBT_THAI_SAN", "KET_QUA_KHAM_SAN_PHU_KHOA"].forEach(key => {
           p[key] = normalizeObstetricText(p[key]);
         });
@@ -767,6 +789,12 @@ console.log(
           const description = p[descKey];
           const descriptionText = normalizeForRules(description);
           const existingClass = normalizeClassification(p[plKey]);
+
+          if (!descriptionText && blankDefaultsToNormal.has(descKey)) {
+            p[descKey] = "Bình thường";
+            p[plKey] = "1";
+            return;
+          }
 
           // Chỉ tự gán loại 1 khi thực sự đọc thấy dấu/kết luận bình thường.
           // Trường trống không đồng nghĩa bình thường; kết luận bất thường phải
