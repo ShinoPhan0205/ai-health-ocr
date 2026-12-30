@@ -40,7 +40,17 @@ async function extractWithModel(model: typeof MODEL_CONFIG[number], records: any
   const text = data?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join("");
   if (!text) return { available: false, error: "Model không trả dữ liệu CCCD.", records: [] };
   const parsed = JSON.parse(text);
-  return { available: true, model: model.model, records: Array.isArray(parsed.records) ? parsed.records : [] };
+  const normalizeIssuePlace = (value: unknown) => {
+    const raw = String(value ?? "").trim();
+    if (!raw) return "";
+    const normalized = raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLocaleLowerCase("vi-VN").replace(/[^a-z0-9]+/g, " ").trim();
+    return /\bbo cong an\b/.test(normalized) ? "Bộ Công An" : "Cục trưởng Cục CS QLHC về TTXH";
+  };
+  const extractedRecords = Array.isArray(parsed.records) ? parsed.records.map((record: any) => ({
+    ...record,
+    noiCap: normalizeIssuePlace(record?.noiCap)
+  })) : [];
+  return { available: true, model: model.model, records: extractedRecords };
 }
 
 export async function POST(request: Request) {

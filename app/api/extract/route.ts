@@ -705,6 +705,20 @@ console.log(
           for (const key of MALE_ONLY_SUPPRESS_FIELDS) p[key] = "";
         }
 
+        const cccdIssuePlace = String(p["NOICAP_CCCD"] ?? "").trim();
+        if (cccdIssuePlace) {
+          const normalizedIssuePlace = cccdIssuePlace
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/đ/gi, "d")
+            .toLocaleLowerCase("vi-VN")
+            .replace(/[^a-z0-9]+/g, " ")
+            .trim();
+          p["NOICAP_CCCD"] = /\bbo cong an\b/.test(normalizedIssuePlace)
+            ? "Bộ Công An"
+            : "Cục trưởng Cục CS QLHC về TTXH";
+        }
+
         // Bốn trường thính lực là giá trị mặc định cố định theo yêu cầu của biểu mẫu.
         // Ghi đè cả khi Gemini đọc nhầm thành 15/10 hoặc một giá trị khác.
         p["TAI_PHAI_NOI_THUONG"] = "5";
