@@ -806,10 +806,40 @@ console.log(
           const value = String(p[key] ?? "").trim();
           if (value && !isClearlyNormal(value) && !isNegativeOnly(value)) conclusionItems.push(value);
         }
-        const uniqueConclusionItems = Array.from(new Set(conclusionItems
+        const normalizeConclusionForMatch = (value: string) => value
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLocaleLowerCase("vi-VN")
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim()
+          .replace(/\s+/g, " ");
+        const conclusionSimilarity = (left: string, right: string) => {
+          const a = normalizeConclusionForMatch(left);
+          const b = normalizeConclusionForMatch(right);
+          if (!a || !b) return 0;
+          if (a === b || a.includes(b) || b.includes(a)) return 1;
+          const aTokens = new Set(a.split(" ").filter(token => token.length > 1));
+          const bTokens = new Set(b.split(" ").filter(token => token.length > 1));
+          const intersection = [...aTokens].filter(token => bTokens.has(token)).length;
+          const tokenDice = (2 * intersection) / Math.max(1, aTokens.size + bTokens.size);
+          const bigrams = (text: string) => new Set(Array.from({ length: Math.max(0, text.length - 1) }, (_, i) => text.slice(i, i + 2)));
+          const aBigrams = bigrams(a);
+          const bBigrams = bigrams(b);
+          const bigramIntersection = [...aBigrams].filter(pair => bBigrams.has(pair)).length;
+          const characterDice = (2 * bigramIntersection) / Math.max(1, aBigrams.size + bBigrams.size);
+          return Math.max(tokenDice, characterDice);
+        };
+        const uniqueConclusionItems: string[] = [];
+        for (const item of conclusionItems
           .flatMap(value => value.split(/[;\n]+/))
           .map(value => value.trim())
-          .filter(value => value && !isClearlyNormal(value) && !isNegativeOnly(value))));
+          .filter(value => value && !isClearlyNormal(value) && !isNegativeOnly(value))) {
+          // 0.82 tránh lặp do câu tổng hợp và phát hiện chuyên khoa diễn đạt hơi khác,
+          // nhưng vẫn giữ các chẩn đoán riêng biệt có từ khóa/nội dung khác nhau.
+          if (!uniqueConclusionItems.some(existing => conclusionSimilarity(existing, item) >= 0.82)) {
+            uniqueConclusionItems.push(item);
+          }
+        }
         if (uniqueConclusionItems.length) p["KET_LUAN_BENH"] = uniqueConclusionItems.join("\n");
         const hasSpecificFinding = abnormalFindingKeys.some(key => {
           const value = String(p[key] ?? "").trim();
