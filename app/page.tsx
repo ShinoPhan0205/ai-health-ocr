@@ -88,6 +88,20 @@ function isExplicitlyMaleGender(value: unknown) {
   return tokens.has("NAM") && !tokens.has("NU") && !tokens.has("NỮ");
 }
 
+function normalizeCccdIssuePlace(value: unknown) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  const normalized = raw.normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/gi, "d")
+    .toLocaleLowerCase("vi-VN")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  return /\bbo cong an\b/.test(normalized)
+    ? "Bộ Công An"
+    : "Cục trưởng Cục CS QLHC về TTXH";
+}
+
 function isExplicitNormalClinicalText(value: unknown) {
   const text = String(value ?? "").trim();
   if (!text) return false;
@@ -510,7 +524,20 @@ export default function OCRPage() {
 
         const savedData = await get('saved_reconciled_data');
         if (savedData && savedData.length > 0) {
-          setReconciledData(savedData);
+          const normalizedSavedData = savedData.map((patient: any) => {
+            const field = patient?.NOICAP_CCCD;
+            if (!field || typeof field !== "object") return patient;
+            return {
+              ...patient,
+              NOICAP_CCCD: {
+                ...field,
+                m1: normalizeCccdIssuePlace(field.m1),
+                m2: normalizeCccdIssuePlace(field.m2),
+                final: normalizeCccdIssuePlace(field.final) || normalizeCccdIssuePlace(field.m1) || normalizeCccdIssuePlace(field.m2)
+              }
+            };
+          });
+          setReconciledData(normalizedSavedData);
         }
       } catch (error) {
         console.error("Lỗi khi khôi phục phiên làm việc:", error);
@@ -1123,6 +1150,10 @@ export default function OCRPage() {
           } else {
             val1 = normalizeHealthText(key, val1, true);
             val2 = normalizeHealthText(key, val2, true);
+          }
+          if (key === "NOICAP_CCCD") {
+            val1 = normalizeCccdIssuePlace(val1);
+            val2 = normalizeCccdIssuePlace(val2);
           }
           if (key.toUpperCase().includes("BMI")) { val1 = val1.replace(/,/g, "."); val2 = val2.replace(/,/g, "."); }
           if (key.toUpperCase().includes("BENH_TAT")) {
