@@ -1019,6 +1019,10 @@ export async function compressPdfForClassification(
   file: File,
   onProgress?: (processedPages: number, totalPages: number) => void
 ): Promise<CompressedPdfResult> {
+  // KEY3 chỉ phân loại MAIN_EXAM/LAB/ATTACHMENT, không đọc chữ viết tay.
+  // Giảm raster ở đây để tiết kiệm upload; M1/M2 vẫn dùng ảnh render từ PDF gốc.
+  const classificationRenderScale = 1.0;
+  const classificationJpegQuality = 0.60;
   const sourceBytes = await file.arrayBuffer();
   const sourcePdfLoadingTask = pdfjsLib.getDocument({ data: sourceBytes });
   const sourcePdf = await sourcePdfLoadingTask.promise;
@@ -1038,7 +1042,7 @@ export async function compressPdfForClassification(
       try {
         // KEY 3 chỉ cần phân loại biểu mẫu, không cần độ phân giải dùng để đọc chữ viết tay.
         const sourceViewport = page.getViewport({ scale: 1 });
-        const renderViewport = page.getViewport({ scale: 1.25 });
+        const renderViewport = page.getViewport({ scale: classificationRenderScale });
         canvas.width = Math.ceil(renderViewport.width);
         canvas.height = Math.ceil(renderViewport.height);
         context.fillStyle = "#ffffff";
@@ -1048,7 +1052,7 @@ export async function compressPdfForClassification(
           viewport: renderViewport
         } as any).promise;
 
-        const jpegBytes = dataUrlToBytes(canvas.toDataURL("image/jpeg", 0.72));
+        const jpegBytes = dataUrlToBytes(canvas.toDataURL("image/jpeg", classificationJpegQuality));
         const embeddedImage = await outputPdf.embedJpg(jpegBytes);
         const outputPage = outputPdf.addPage([
           sourceViewport.width,

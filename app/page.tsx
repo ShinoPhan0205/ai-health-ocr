@@ -643,18 +643,6 @@ export default function OCRPage() {
         setStatus(`☁️ Đang tải bản PDF đã nén lên Vercel Blob (${(compressed.compressedSizeBytes / 1024 / 1024).toFixed(1)} MB)...`);
         const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/\.pdf$/i, "");
         const blobPath = `ksk-temp/${crypto.randomUUID()}-${safeFileName || "document"}.pdf`;
-        if (false) {
-          const blob = await upload(blobPath, compressed.file, {
-          access: "private",
-          contentType: "application/pdf",
-          handleUploadUrl: "/api/blob/upload",
-          multipart: true,
-          onUploadProgress: ({ percentage }) => {
-            setStatus(`☁️ Đang tải PDF riêng tư lên Vercel Blob: ${Math.round(percentage)}%...`);
-          }
-          });
-        }
-
         setStatus(`🧠 KEY 3 đang phân loại toàn bộ PDF theo biểu mẫu ${selectedDocType === "STUDENT" ? "học sinh" : "người lớn"}...`);
         const classifyStartedAt = Date.now();
         const requestDocType = selectedDocType === "STUDENT" ? "STUDENT" : "ADULT_18";
@@ -662,13 +650,19 @@ export default function OCRPage() {
           docType: requestDocType,
           detectedDocType: selectedDocType
         });
-        const classifyBody = new FormData();
-        classifyBody.set("file", compressed.file, file.name);
-        classifyBody.set("totalPages", String(compressed.totalPages));
-        classifyBody.set("docType", requestDocType);
-        const classifyResponse = await fetch(workerApiUrl("/classify"), {
+        const blob = await upload(blobPath, compressed.file, {
+          access: "private",
+          contentType: "application/pdf",
+          handleUploadUrl: "/api/blob/upload",
+          multipart: true,
+          onUploadProgress: ({ percentage }) => {
+            setStatus(`☁️ Đang tải PDF riêng tư lên Vercel Blob: ${Math.round(percentage)}%...`);
+          }
+        });
+        const classifyResponse = await fetch("/api/classify", {
           method: "POST",
-          body: classifyBody
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pathname: blob.pathname, totalPages: compressed.totalPages, docType: requestDocType })
         });
         const classificationData = await classifyResponse.json();
         classificationMs = Date.now() - classifyStartedAt;
