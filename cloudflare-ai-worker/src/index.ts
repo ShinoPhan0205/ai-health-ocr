@@ -166,6 +166,29 @@ function normalizeCccdIssuePlace(value: unknown): string {
     : "Cục trưởng Cục CS QLHC về TTXH";
 }
 
+function normalizeCccdRecord(value: any): any {
+  return {
+    segment_index: Number(value?.segment_index),
+    hoTen: String(value?.hoTen ?? "").trim(),
+    soCCCD: String(value?.soCCCD ?? "").trim(),
+    ngayCap: String(value?.ngayCap ?? "").trim(),
+    noiCap: normalizeCccdIssuePlace(value?.noiCap)
+  };
+}
+
+function normalizeCccdRecords(rawRecords: unknown[], expectedRecords: any[]): any[] {
+  const expected = new Set(expectedRecords.map(record => Number(record?.segment_index)));
+  const seen = new Set<number>();
+  return (Array.isArray(rawRecords) ? rawRecords : [])
+    .map(normalizeCccdRecord)
+    .filter(record => Number.isInteger(record.segment_index) && expected.has(record.segment_index) && !seen.has(record.segment_index))
+    .map(record => {
+      seen.add(record.segment_index);
+      return record;
+    })
+    .sort((left, right) => left.segment_index - right.segment_index);
+}
+
 function normalizeClassification(value: unknown): string {
   const raw = String(value ?? "").trim().toUpperCase().replace(/\s+/g, "");
   if (["1", "I", "|"].includes(raw)) return "1";
@@ -1062,6 +1085,128 @@ Mục tiêu là bao phủ đủ ${totalPages} trang, giữ đúng ranh giới h�
           error: error instanceof Error ? error.message : "Không chạy được batch ảnh M1/M2"
         }, { status: 502 });
       }
+    }
+
+    if (url.pathname === "/cccd" && request.method === "POST") {
+      if (!env.GEMINI_API_KEY_1 || !env.GEMINI_API_KEY_2) {
+        return Response.json({ ok: false, error: "Thiếu GEMINI_API_KEY_1 hoặc GEMINI_API_KEY_2" }, { status: 503 });
+      }
+
+      let body: any;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json({ ok: false, error: "Body CCCD không phải JSON hợp lệ." }, { status: 400 });
+      }
+      const records = body?.records;
+      if (!Array.isArray(records) || records.length < 1 || records.length > 15 || records.some((record: any) =>
+        !Number.isInteger(Number(record?.segment_index)) || typeof record?.base64 !== "string" || !record.base64.includes(",")
+      )) {
+        return Response.json({ ok: false, error: "Lô CCCD không hợp lệ; cần 1–15 ảnh trang đã phân loại." }, { status: 400 });
+      }
+
+      const cccdPrompt = `Chỉ trích xuất đúng 4 trường từ ảnh phiếu khám theo segment_index: HỌ VÀ TÊN, SỐ CCCD, NGÀY CẤP, NƠI CẤP.
+Không đọc hoặc trả về trường nào khác, không suy đoán. Nếu không thấy rõ thì trả chuỗi rỗng.
+Nơi cấp chỉ chuẩn hóa về một trong hai giá trị: "Bộ Công An" hoặc "Cục trưởng Cục CS QLHC về TTXH".
+Trả đúng JSON object có khóa records; mỗi phần tử gồm segment_index, hoTen, soCCCD, ngayCap, noiCap.`;
+
+      const callCccdModel = async (apiKey: string, model: string, signal: AbortSignal) => {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: "POST",
+          headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
+          signal,
+          body: JSON.stringify({
+            contents: [{ parts: [
+              { text: cccdPrompt },
+              ...records.flatMap((record: any) => [
+                { text: `segment_index=${Number(record.segment_index)}` },
+                { inlineData: { mimeType: "image/jpeg", data: String(record.base64).split(",")[1] } }
+              ])
+            ] }],
+            generationConfig: {
+              temperature: 0,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: "OBJECT",
+                properties: {
+                  records: {
+                    type: "ARRAY",
+                    items: {
+                      type: "OBJECT",
+                      properties: {
+                        segment_index: { type: "INTEGER" },
+                        hoTen: { type: "STRING" },
+                        soCCCD: { type: "STRING" },
+                        ngayCap: { type: "STRING" },
+                        noiCap: { type: "STRING" }
+                      },
+                      required: ["segment_index", "hoTen", "soCCCD", "ngayCap", "noiCap"]
+                    }
+                  }
+                },
+                required: ["records"]
+              }
+            }
+          })
+        });
+        const data = await response.json<any>();
+        const text = data?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join("").trim() || "";
+        let parsedRecords: any[] = [];
+        if (text) {
+          try {
+            const parsed = JSON.parse(text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
+            parsedRecords = normalizeCccdRecords(parsed?.records, records);
+          } catch {
+            parsedRecords = [];
+          }
+        }
+        return {
+          available: response.ok && parsedRecords.length > 0,
+          status: response.status,
+          model,
+          records: parsedRecords,
+          error: response.ok
+            ? (parsedRecords.length > 0 ? undefined : "Gemini không trả dữ liệu CCCD hợp lệ.")
+            : String(data?.error?.message || `Gemini HTTP ${response.status}`).slice(0, 350)
+        };
+      };
+
+      const runCccdWithFallback = async (apiKey: string, primaryModel: string, fallbackModel: string) => {
+        const run = async (model: string) => {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 25_000);
+          try {
+            return await callCccdModel(apiKey, model, controller.signal);
+          } catch (error) {
+            const aborted = error instanceof Error && (error.name === "AbortError" || /aborted|abort/i.test(error.message));
+            return {
+              available: false,
+              status: 504,
+              model,
+              records: [],
+              error: aborted ? `${model} timeout sau 25 giây.` : error instanceof Error ? error.message : "Model CCCD không phản hồi."
+            };
+          } finally {
+            clearTimeout(timeout);
+          }
+        };
+        const primary = await run(primaryModel);
+        if (primary.available) return primary;
+        const fallback = await run(fallbackModel);
+        if (fallback.available) return { ...fallback, fallbackFrom: primaryModel, fallbackUsed: true };
+        return { ...fallback, error: `${primary.error} Fallback ${fallbackModel}: ${fallback.error}`, fallbackFrom: primaryModel, fallbackUsed: true };
+      };
+
+      const [m1, m2] = await Promise.all([
+        runCccdWithFallback(env.GEMINI_API_KEY_1, "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"),
+        runCccdWithFallback(env.GEMINI_API_KEY_2, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+      ]);
+      return Response.json({
+        m1,
+        m2,
+        partial: !m1.available || !m2.available,
+        failedModels: [!m1.available ? "M1" : null, !m2.available ? "M2" : null].filter(Boolean)
+      }, { status: m1.available || m2.available ? 200 : 502 });
     }
 
     if (url.pathname === "/extract-dual" && request.method === "POST") {
