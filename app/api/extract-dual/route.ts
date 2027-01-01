@@ -192,23 +192,8 @@ export async function POST(request: Request): Promise<NextResponse> {
       // Hỗ trợ JSON cũ trong thời gian chuyển transport; request mới từ web dùng multipart.
       payload = await request.json();
     }
-    const requestBytes = Number(request.headers.get("content-length")) || new TextEncoder().encode(JSON.stringify(payload)).byteLength;
-    const imageBase64Chars = Array.isArray(payload?.pages)
-      ? payload.pages.reduce((sum: number, page: any) => sum + String(page?.base64 || "").length, 0)
-      : 0;
-    const respondWithTransferLog = (body: any, status = 200) => {
-      if (process.env.NODE_ENV !== "production") {
-        const responseBytes = new TextEncoder().encode(JSON.stringify(body)).byteLength;
-        console.info("[KSK Local Transfer] /api/extract-dual", {
-          requestBytes,
-          responseBytes,
-          pageCount: Array.isArray(payload?.pages) ? payload.pages.length : 0,
-          imageBase64Chars,
-          status
-        });
-      }
-      return NextResponse.json(body, { status });
-    };
+    const respondWithTransferLog = (body: any, status = 200) =>
+      NextResponse.json(body, { status });
 
     const failedResult = (modelId: ModelId, message: string) => ({
       modelId,
@@ -378,8 +363,6 @@ export async function POST(request: Request): Promise<NextResponse> {
       partial: failedModels.length > 0,
       failedModels,
       performance: {
-        model1: model1?.performance || null,
-        model2: model2?.performance || null,
         model1Attempts: model1Result.attempts,
         model2Attempts: model2Result.attempts,
         model1RetryWaitMs: model1Result.totalWaitMs,

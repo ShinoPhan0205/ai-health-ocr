@@ -2,10 +2,8 @@
 
 import { useEffect, useState } from "react";
 import * as XLSX from "xlsx";
+import { upload } from "@vercel/blob/client";
 import { compressPdfForClassification, renderSelectedPdfPages, ValidPage } from "../../lib/pdfProcessor";
-
-const CLOUDFLARE_WORKER_URL = (process.env.NEXT_PUBLIC_CLOUDFLARE_WORKER_URL || "").replace(/\/+$/, "");
-const workerApiUrl = (path: string) => `${CLOUDFLARE_WORKER_URL}${path}`;
 
 type Row = { segment_index: number; pageNumber: number; hoTen: string; soCCCD: string; ngayCap: string; noiCap: string; m1: any; m2: any; selected: "m1" | "m2" };
 const empty = { hoTen: "", soCCCD: "", ngayCap: "", noiCap: "" };
@@ -29,14 +27,14 @@ export default function CCCDPage() {
     try {
       setStatus("Đang nén PDF cho Key 3...");
       const compressed = await compressPdfForClassification(file);
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/\.pdf$/i, "") || "cccd";
+      const blob = await upload(`ksk-temp/${crypto.randomUUID()}-${safeName}.pdf`, compressed.file, {
+        access: "private", contentType: "application/pdf", handleUploadUrl: "/api/blob/upload", multipart: true
+      });
       setStatus("Key 3 đang phân loại PDF...");
-      const classifyBody = new FormData();
-      classifyBody.set("file", compressed.file, file.name);
-      classifyBody.set("totalPages", String(compressed.totalPages));
-      classifyBody.set("docType", docType);
-      const classified = await fetch(workerApiUrl("/classify"), {
-        method: "POST",
-        body: classifyBody
+      const classified = await fetch("/api/classify", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pathname: blob.pathname, totalPages: compressed.totalPages, docType })
       });
       const classificationData = await classified.json();
       if (!classified.ok) throw new Error(classificationData?.error || "Key 3 không phân loại được PDF.");
@@ -58,7 +56,7 @@ export default function CCCDPage() {
           return { segment_index: row.segment_index, base64: page.base64 };
         });
         setStatus(`M1/M2 đang đọc riêng 3 trường CCCD — hồ sơ ${start + 1}-${Math.min(start + 15, drafts.length)}/${drafts.length}...`);
-        const response = await fetch(workerApiUrl("/cccd"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ records: batch }) });
+        const response = await fetch("/api/cccd", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ records: batch }) });
         const data = await response.json();
         if (!response.ok) throw new Error(data?.error || "Không đọc được CCCD.");
         for (const model of ["m1", "m2"] as const) {

@@ -128,10 +128,11 @@ export async function POST(req: Request) {
       );
     }
 
-    const imageParts = pages.flatMap((page: any, index: number) => [
-      { text: `BATCH_IMAGE_INDEX=${index}; ORIGINAL_PDF_PAGE=${Number(page.pageNumber) || "unknown"}` },
-      { inlineData: { mimeType: "image/jpeg", data: page.base64.split(",")[1] } }
-    ]);
+    // Không lặp metadata text trước từng ảnh. pageNumbers/patientRanges đã đủ để
+    // xác định thứ tự ảnh và ranh giới hồ sơ, nên chỉ gửi phần ảnh nhị phân cho Gemini.
+    const imageParts = pages.map((page: any) => ({
+      inlineData: { mimeType: "image/jpeg", data: page.base64.split(",")[1] }
+    }));
     requestPageCount = pages.length;
     requestPrepMs = Date.now() - requestParseStartedAt;
 
@@ -935,19 +936,21 @@ console.log(
       modelFallbackUsed,
       modelVersion: data?.modelVersion ?? null,
       pages: requestPageCount,
-      rawPatients: Array.isArray(rawPatients) ? rawPatients.length : 0,
       patientsReturned: cleanedPatients.length,
-      candidateCount: Array.isArray(data?.candidates) ? data.candidates.length : 0,
       finishReason: data?.candidates?.[0]?.finishReason ?? null,
       promptBlockReason: data?.promptFeedback?.blockReason ?? null,
-      responseTextChars: textResult.length,
       nonEmptyValueCount,
-      fieldNonEmptyCounts,
-      requestPrepMs,
-      geminiWaitMs,
-      parseResultMs,
-      normalizationMs,
-      totalServerMs: Date.now() - routeStartedAt
+      ...(process.env.NODE_ENV !== "production" ? {
+        rawPatients: Array.isArray(rawPatients) ? rawPatients.length : 0,
+        candidateCount: Array.isArray(data?.candidates) ? data.candidates.length : 0,
+        responseTextChars: textResult.length,
+        fieldNonEmptyCounts,
+        requestPrepMs,
+        geminiWaitMs,
+        parseResultMs,
+        normalizationMs,
+        totalServerMs: Date.now() - routeStartedAt
+      } : {})
     };
     console.info("[KSK Performance] Extract API", performanceMetrics);
     return NextResponse.json({ patients: cleanedPatients, performance: performanceMetrics });

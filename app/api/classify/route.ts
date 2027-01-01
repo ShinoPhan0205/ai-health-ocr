@@ -286,6 +286,7 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
+    const incomingRequestBytes = Number(request.headers.get("content-length")) || new TextEncoder().encode(JSON.stringify(body)).byteLength;
     blobPath = String(body?.pathname || "");
     const totalPages = Number(body?.totalPages);
     const rawDocType = body?.docType ?? body?.selectedDocType ?? body?.documentType;
@@ -314,6 +315,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "KhÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â´ng tÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¬m thĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¥y PDF trong Vercel Blob hoĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â·c khÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â´ng cÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³ quyĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Âc." }, { status: 404 });
     }
     const pdfBytes = new Uint8Array(await new Response(blobResult.stream).arrayBuffer());
+    if (process.env.NODE_ENV !== "production") {
+      console.info("[KSK Local Transfer] /api/classify Blob read", {
+        classifyRequestBytes: incomingRequestBytes,
+        privateBlobPdfBytes: pdfBytes.byteLength,
+        totalPages
+      });
+    }
     if (pdfBytes.byteLength > MAX_PDF_BYTES) {
       return NextResponse.json({ error: `PDF nÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â©n cÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â²n ${(pdfBytes.byteLength / 1024 / 1024).toFixed(1)} MB, vĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â£t giĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Âºi hĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡n 50 MB Gemini.` }, { status: 413 });
     }
@@ -462,6 +470,12 @@ BĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â SUN
     };
     console.info("[KSK Performance] KEY3 classification", performance);
     const responseBody = { classification: validation.value, performance };
+    if (process.env.NODE_ENV !== "production") {
+      console.info("[KSK Local Transfer] /api/classify response", {
+        responseBytes: new TextEncoder().encode(JSON.stringify(responseBody)).byteLength,
+        patientCount: validation.value.patients.length
+      });
+    }
     return NextResponse.json(responseBody);
   } catch (error: any) {
     console.error("[KSK KEY3 Error]", error?.message || error);

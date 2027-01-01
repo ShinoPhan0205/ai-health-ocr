@@ -621,7 +621,9 @@ export async function extractAndFilterPages(
         // Tạo ảnh Gemini từ raster 1.8 đã render thay vì render PDF lần thứ hai.
         // Giảm kích thước bằng canvas 2D nhanh hơn nhiều so với gọi page.render()
         // lần nữa, đồng thời vẫn giữ đủ độ phân giải cho chữ viết tay và dấu tick.
-        const aiScale = 1.35 / 1.8;
+        // Ảnh hiển thị vẫn giữ scale 1.8; chỉ ảnh gửi M1/M2 được thu nhỏ riêng.
+        // Mức 1.20/1.8 vẫn đủ cho chữ viết tay và dấu tick, nhưng giảm đáng kể payload.
+        const aiScale = 1.20 / 1.8;
         aiCanvas.width = Math.max(1, Math.round(displayCanvas.width * aiScale));
         aiCanvas.height = Math.max(1, Math.round(displayCanvas.height * aiScale));
 
@@ -642,7 +644,7 @@ export async function extractAndFilterPages(
         );
 
         const aiEncodeStartedAt = Date.now();
-        const base64 = aiCanvas.toDataURL("image/jpeg", 0.80);
+        const base64 = aiCanvas.toDataURL("image/jpeg", 0.75);
         metrics.imageEncodeMs += Date.now() - aiEncodeStartedAt;
 
         return {
@@ -1019,10 +1021,6 @@ export async function compressPdfForClassification(
   file: File,
   onProgress?: (processedPages: number, totalPages: number) => void
 ): Promise<CompressedPdfResult> {
-  // KEY3 chỉ phân loại MAIN_EXAM/LAB/ATTACHMENT, không đọc chữ viết tay.
-  // Giảm raster ở đây để tiết kiệm upload; M1/M2 vẫn dùng ảnh render từ PDF gốc.
-  const classificationRenderScale = 1.0;
-  const classificationJpegQuality = 0.60;
   const sourceBytes = await file.arrayBuffer();
   const sourcePdfLoadingTask = pdfjsLib.getDocument({ data: sourceBytes });
   const sourcePdf = await sourcePdfLoadingTask.promise;
@@ -1042,7 +1040,7 @@ export async function compressPdfForClassification(
       try {
         // KEY 3 chỉ cần phân loại biểu mẫu, không cần độ phân giải dùng để đọc chữ viết tay.
         const sourceViewport = page.getViewport({ scale: 1 });
-        const renderViewport = page.getViewport({ scale: classificationRenderScale });
+        const renderViewport = page.getViewport({ scale: 1.0 });
         canvas.width = Math.ceil(renderViewport.width);
         canvas.height = Math.ceil(renderViewport.height);
         context.fillStyle = "#ffffff";
@@ -1052,7 +1050,7 @@ export async function compressPdfForClassification(
           viewport: renderViewport
         } as any).promise;
 
-        const jpegBytes = dataUrlToBytes(canvas.toDataURL("image/jpeg", classificationJpegQuality));
+        const jpegBytes = dataUrlToBytes(canvas.toDataURL("image/jpeg", 0.60));
         const embeddedImage = await outputPdf.embedJpg(jpegBytes);
         const outputPage = outputPdf.addPage([
           sourceViewport.width,
@@ -1151,7 +1149,8 @@ export async function renderSelectedPdfPages(
 
         const displayBase64 = displayCanvas.toDataURL("image/jpeg", 0.82);
 
-        const aiScale = 1.35 / 1.8;
+        // Chỉ giảm ảnh AI; displayBase64 vẫn giữ chất lượng để người dùng đối chiếu.
+        const aiScale = 1.20 / 1.8;
         aiCanvas.width = Math.max(1, Math.round(displayCanvas.width * aiScale));
         aiCanvas.height = Math.max(1, Math.round(displayCanvas.height * aiScale));
         aiContext.fillStyle = "#ffffff";
@@ -1169,7 +1168,7 @@ export async function renderSelectedPdfPages(
           aiCanvas.width,
           aiCanvas.height
         );
-        const base64 = aiCanvas.toDataURL("image/jpeg", 0.80);
+        const base64 = aiCanvas.toDataURL("image/jpeg", 0.75);
 
         output.push({
           pageNumber,
