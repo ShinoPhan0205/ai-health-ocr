@@ -7,6 +7,9 @@ import { detectPdfDocumentType, ValidPage, compressPdfForClassification, renderS
 import { upload } from "@vercel/blob/client";
 import { set, get, del } from 'idb-keyval';
 
+const CLOUDFLARE_WORKER_URL = (process.env.NEXT_PUBLIC_CLOUDFLARE_WORKER_URL || "").replace(/\/+$/, "");
+const workerApiUrl = (path: string) => `${CLOUDFLARE_WORKER_URL}${path}`;
+
 interface FieldData {
   m1: string;
   m2: string;
@@ -640,7 +643,8 @@ export default function OCRPage() {
         setStatus(`☁️ Đang tải bản PDF đã nén lên Vercel Blob (${(compressed.compressedSizeBytes / 1024 / 1024).toFixed(1)} MB)...`);
         const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/\.pdf$/i, "");
         const blobPath = `ksk-temp/${crypto.randomUUID()}-${safeFileName || "document"}.pdf`;
-        const blob = await upload(blobPath, compressed.file, {
+        if (false) {
+          const blob = await upload(blobPath, compressed.file, {
           access: "private",
           contentType: "application/pdf",
           handleUploadUrl: "/api/blob/upload",
@@ -648,7 +652,8 @@ export default function OCRPage() {
           onUploadProgress: ({ percentage }) => {
             setStatus(`☁️ Đang tải PDF riêng tư lên Vercel Blob: ${Math.round(percentage)}%...`);
           }
-        });
+          });
+        }
 
         setStatus(`🧠 KEY 3 đang phân loại toàn bộ PDF theo biểu mẫu ${selectedDocType === "STUDENT" ? "học sinh" : "người lớn"}...`);
         const classifyStartedAt = Date.now();
@@ -657,12 +662,13 @@ export default function OCRPage() {
           docType: requestDocType,
           detectedDocType: selectedDocType
         });
-        const classifyResponse = await fetch("/api/classify", {
+        const classifyBody = new FormData();
+        classifyBody.set("file", compressed.file, file.name);
+        classifyBody.set("totalPages", String(compressed.totalPages));
+        classifyBody.set("docType", requestDocType);
+        const classifyResponse = await fetch(workerApiUrl("/classify"), {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({ pathname: blob.pathname, totalPages: compressed.totalPages, docType: requestDocType })
+          body: classifyBody
         });
         const classificationData = await classifyResponse.json();
         classificationMs = Date.now() - classifyStartedAt;
@@ -772,7 +778,13 @@ export default function OCRPage() {
       pageNumber: page.pageNumber,
       blob: await fetch(page.base64).then(response => response.blob())
     })));
-    const metadata = { pageNumbers: binaryPages.map(page => page.pageNumber), docType, patientRanges };
+    // Hợp đồng metadata phải khớp với Cloudflare Worker:
+    // Worker đọc `pages` và `requestRanges` để giữ đúng ranh giới từng hồ sơ.
+    const metadata = {
+      pages: binaryPages.map(page => ({ pageNumber: page.pageNumber })),
+      docType,
+      requestRanges: patientRanges || []
+    };
     const metadataBytes = new TextEncoder().encode(JSON.stringify(metadata)).byteLength;
     const estimatedBinaryPayloadBytes = binaryPages.reduce((sum, page) => sum + page.blob.size, metadataBytes);
 
@@ -790,7 +802,7 @@ export default function OCRPage() {
           requestBody.set("metadata", JSON.stringify(metadata));
           binaryPages.forEach((page, index) => requestBody.set(`page_${index}`, page.blob, `page-${page.pageNumber}.jpg`));
           requestBytes = estimatedBinaryPayloadBytes;
-          res = await fetch("/api/extract-dual", {
+          res = await fetch(workerApiUrl("/extract-dual"), {
             method: "POST",
             body: requestBody,
             signal: controller.signal
@@ -833,8 +845,8 @@ export default function OCRPage() {
           window.clearTimeout(timeout);
         }
       } catch (err: any) {
-        if (err?.name === "AbortError") {
-          throw new Error("Yêu cầu M1/M2 vượt quá thời gian chờ 265 giây; batch đã dừng để tránh gửi lại toàn bộ ảnh. Hãy kiểm tra Vercel Function Logs để xem model nào chưa hoàn tất hoặc lỗi gì.");
+        if (err?.name === "AbortError" || /operation was aborted|aborted/i.test(String(err?.message || ""))) {
+          throw new Error("Kết nối tới Worker bị hủy do vượt thời gian chờ 265 giây; batch đã dừng để tránh gửi lại toàn bộ ảnh. Hãy kiểm tra log MODEL_1/MODEL_2 để biết model nào timeout hoặc hết quota.");
         }
         const retryableStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
         // API server đã retry riêng từng model; không gửi lại cả batch lớn từ browser
