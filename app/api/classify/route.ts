@@ -106,16 +106,21 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
     }
 
     // Prefer MAIN_EXAM when KEY 3 also labels the same page as an exclusion within this patient.
-    const mainPageSet = new Set(mainPages);
-    const deduplicatedExcludedPages = excludedPages.filter(item => !mainPageSet.has(item.page));
-    const localAssignments = [...mainPages, ...deduplicatedExcludedPages.map(item => item.page)];
-    for (const page of localAssignments) {
-      if (allAssigned.has(page)) return { error: `Page ${page} is assigned to multiple patients; KEY 3 must reclassify it.` };
-      allAssigned.add(page);
+    // A page may be repeated in KEY 3's output across adjacent patient ranges.
+    // Keep its first owner and remove the repeated assignment from later ranges.
+    const uniqueMainPages = mainPages.filter(page => !allAssigned.has(page));
+    const mainPageSet = new Set(uniqueMainPages);
+    const deduplicatedExcludedPages = excludedPages.filter(item =>
+      !mainPageSet.has(item.page) && !allAssigned.has(item.page)
+    );
+    if (uniqueMainPages.length === 0) {
+      return { error: `Patient ${index + 1} has no unique MAIN_EXAM pages after removing duplicate assignments.` };
     }
+    const localAssignments = [...uniqueMainPages, ...deduplicatedExcludedPages.map(item => item.page)];
+    for (const page of localAssignments) allAssigned.add(page);
     patientDrafts.push({
-      firstMainPage: mainPages[0],
-      mainPages,
+      firstMainPage: uniqueMainPages[0],
+      mainPages: uniqueMainPages,
       excludedPages: deduplicatedExcludedPages.sort((a, b) => a.page - b.page)
     });
   }
