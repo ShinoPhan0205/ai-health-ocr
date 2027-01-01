@@ -175,7 +175,40 @@ async function callModelWithRetry(
  */
 export async function POST(request: Request): Promise<NextResponse> {
   try {
-    const payload = await request.json();
+    let payload: any;
+    if (request.headers.get("content-type")?.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const metadataText = String(form.get("metadata") || "{}");
+      const metadata = JSON.parse(metadataText);
+      const pageNumbers = Array.isArray(metadata?.pageNumbers) ? metadata.pageNumbers : [];
+      const pages = await Promise.all(pageNumbers.map(async (_pageNumber: number, index: number) => {
+        const image = form.get(`page_${index}`);
+        if (!(image instanceof Blob)) throw new Error(`Thiếu ảnh nhị phân của trang batch ${index}.`);
+        const bytes = Buffer.from(await image.arrayBuffer());
+        return { pageNumber: Number(pageNumbers[index]), base64: `data:${image.type || "image/jpeg"};base64,${bytes.toString("base64")}` };
+      }));
+      payload = { ...metadata, pages };
+    } else {
+      // Hỗ trợ JSON cũ trong thời gian chuyển transport; request mới từ web dùng multipart.
+      payload = await request.json();
+    }
+    const requestBytes = Number(request.headers.get("content-length")) || new TextEncoder().encode(JSON.stringify(payload)).byteLength;
+    const imageBase64Chars = Array.isArray(payload?.pages)
+      ? payload.pages.reduce((sum: number, page: any) => sum + String(page?.base64 || "").length, 0)
+      : 0;
+    const respondWithTransferLog = (body: any, status = 200) => {
+      if (process.env.NODE_ENV !== "production") {
+        const responseBytes = new TextEncoder().encode(JSON.stringify(body)).byteLength;
+        console.info("[KSK Local Transfer] /api/extract-dual", {
+          requestBytes,
+          responseBytes,
+          pageCount: Array.isArray(payload?.pages) ? payload.pages.length : 0,
+          imageBase64Chars,
+          status
+        });
+      }
+      return NextResponse.json(body, { status });
+    };
 
     const failedResult = (modelId: ModelId, message: string) => ({
       modelId,
@@ -328,18 +361,18 @@ export async function POST(request: Request): Promise<NextResponse> {
     const hasSuccessfulModel = model1Result.ok || model2Result.ok;
 
     if (!hasSuccessfulModel) {
-      return NextResponse.json(
+      return respondWithTransferLog(
         {
           error: "Cả MODEL_1 và MODEL_2 đều không xử lý được batch ảnh.",
           failedModels,
           model1,
           model2
         },
-        { status: 503 }
+        503
       );
     }
 
-    return NextResponse.json({
+    return respondWithTransferLog({
       model1,
       model2,
       partial: failedModels.length > 0,

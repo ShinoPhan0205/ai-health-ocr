@@ -765,10 +765,16 @@ export default function OCRPage() {
   async function fetchDualWithRetry(
     pages: ValidPage[],
     retries = 1,
-    patientRanges?: Array<{ segment_index: number; page_start: number; page_end: number }>
+    patientRanges?: Array<{ segment_index: number; page_start: number; page_end: number; source_page_numbers?: number[] }>
   ): Promise<any> {
     const requestStartedAt = Date.now();
-    const aiPayload = pages.map(p => ({ pageNumber: p.pageNumber, base64: p.base64 }));
+    const binaryPages = await Promise.all(pages.map(async page => ({
+      pageNumber: page.pageNumber,
+      blob: await fetch(page.base64).then(response => response.blob())
+    })));
+    const metadata = { pageNumbers: binaryPages.map(page => page.pageNumber), docType, patientRanges };
+    const metadataBytes = new TextEncoder().encode(JSON.stringify(metadata)).byteLength;
+    const estimatedBinaryPayloadBytes = binaryPages.reduce((sum, page) => sum + page.blob.size, metadataBytes);
 
     for (let i = 0; i < retries; i++) {
       try {
@@ -777,41 +783,55 @@ export default function OCRPage() {
         const controller = new AbortController();
         const timeout = window.setTimeout(() => controller.abort(), 265_000);
         let res: Response;
+        let requestBytes = 0;
+        let responseBytes = 0;
         try {
+          const requestBody = new FormData();
+          requestBody.set("metadata", JSON.stringify(metadata));
+          binaryPages.forEach((page, index) => requestBody.set(`page_${index}`, page.blob, `page-${page.pageNumber}.jpg`));
+          requestBytes = estimatedBinaryPayloadBytes;
           res = await fetch("/api/extract-dual", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ pages: aiPayload, docType, patientRanges }),
+            body: requestBody,
             signal: controller.signal
           });
+          const responseBuffer = await res.arrayBuffer();
+          responseBytes = responseBuffer.byteLength;
+          const data = JSON.parse(new TextDecoder().decode(responseBuffer));
+          if (!res.ok) {
+            const error = new Error([data.error, data.detail].filter(Boolean).join(" ") || "Lỗi API") as Error & { status?: number };
+            error.status = res.status;
+            throw error;
+          }
+          if (process.env.NODE_ENV !== "production") {
+            console.info("[KSK Local Transfer] Browser ↔ /api/extract-dual", {
+              requestBytes,
+              requestBytesIsEstimate: true,
+              responseBytes,
+              pageCount: pages.length,
+              status: res.status
+            });
+          }
+          console.info("[KSK Performance] Gemini request", {
+            models: ["MODEL_1", "MODEL_2"],
+            pages: pages.length,
+            attempt: i + 1,
+            clientRoundTripMs: Date.now() - requestStartedAt,
+            serverMetrics: data.performance || null
+          });
+          return {
+            res1: data.model1,
+            res2: data.model2,
+            modelAvailability: {
+              model1: data.model1?.available !== false,
+              model2: data.model2?.available !== false
+            },
+            partial: data.partial === true,
+            failedModels: Array.isArray(data.failedModels) ? data.failedModels : []
+          };
         } finally {
           window.clearTimeout(timeout);
         }
-        const data = await res.json();
-        if (!res.ok) {
-          const error = new Error(
-            [data.error, data.detail].filter(Boolean).join(" ") || "Lỗi API"
-          ) as Error & { status?: number };
-          error.status = res.status;
-          throw error;
-        }
-        console.info("[KSK Performance] Gemini request", {
-          models: ["MODEL_1", "MODEL_2"],
-          pages: pages.length,
-          attempt: i + 1,
-          clientRoundTripMs: Date.now() - requestStartedAt,
-          serverMetrics: data.performance || null
-        });
-        return {
-          res1: data.model1,
-          res2: data.model2,
-          modelAvailability: {
-            model1: data.model1?.available !== false,
-            model2: data.model2?.available !== false
-          },
-          partial: data.partial === true,
-          failedModels: Array.isArray(data.failedModels) ? data.failedModels : []
-        };
       } catch (err: any) {
         if (err?.name === "AbortError") {
           throw new Error("Yêu cầu M1/M2 vượt quá thời gian chờ 265 giây; batch đã dừng để tránh gửi lại toàn bộ ảnh. Hãy kiểm tra Vercel Function Logs để xem model nào chưa hoàn tất hoặc lỗi gì.");
