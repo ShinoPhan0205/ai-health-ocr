@@ -53,7 +53,7 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
 
   const unknownPages = uniqueSortedNumbers(raw.unknown_pages);
   if (!unknownPages) return { error: "Danh sách unknown_pages không hợp lệ." };
-  if (unknownPages.length > 0 || raw.status !== "OK") {
+  if (raw.status !== "OK" && unknownPages.length === 0) {
     return {
       error: raw.error || `KEY 3 chưa phân loại chắc chắn ${unknownPages.length} trang. Hệ thống dừng để tránh sai ranh giới.`,
       value: {
@@ -73,43 +73,25 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
   }
 
   const patients: PatientClassification[] = [];
-  let expectedStartPage = preamblePages.length + 1;
   const allAssigned = new Set<number>(preamblePages);
-
-  // KEY 3 đôi khi đánh số segment_index từ 1 thay vì 0.
-  // Chấp nhận duy nhất hai quy ước liên tục: 0,1,2... hoặc 1,2,3...
-  // Dữ liệu trả về cho frontend luôn được chuẩn hóa về 0,1,2...
-  const firstSegmentIndex = Number(raw.patients[0]?.segment_index);
-  if (firstSegmentIndex !== 0 && firstSegmentIndex !== 1) {
-    return { error: "segment_index của hồ sơ đầu tiên phải bắt đầu từ 0 hoặc 1." };
-  }
-  const segmentIndexBase = firstSegmentIndex;
 
   // Trang mở đầu không thuộc hồ sơ chỉ được phép là một đoạn liên tục từ trang 1.
   if (preamblePages.some((page, index) => page !== index + 1)) {
     return { error: "Các trang preamble phải là dãy liên tục bắt đầu từ trang 1." };
   }
 
+  const usedSegmentIndexes = new Set<number>();
+  const patientDrafts: Array<{ firstMainPage: number; mainPages: number[]; excludedPages: ExcludedPage[] }> = [];
   for (let index = 0; index < raw.patients.length; index++) {
     const item = raw.patients[index];
     const rawSegmentIndex = Number(item?.segment_index);
-    const segmentIndex = rawSegmentIndex - segmentIndexBase;
-    const startPage = Number(item?.start_page);
-    const endPage = Number(item?.end_page);
-    if (!Number.isInteger(rawSegmentIndex) || segmentIndex !== index) {
-      return {
-        error: `segment_index của hồ sơ thứ ${index + 1} không liên tục. KEY 3 phải trả dãy ${
-          segmentIndexBase === 0 ? "0, 1, 2..." : "1, 2, 3..."
-        }. Giá trị nhận được: ${String(item?.segment_index)}.`
-      };
+    if (!Number.isInteger(rawSegmentIndex) || usedSegmentIndexes.has(rawSegmentIndex)) {
+      return { error: `Mã hồ sơ bị thiếu hoặc trùng tại hồ sơ ${index + 1}.` };
     }
-    if (!Number.isInteger(startPage) || !Number.isInteger(endPage) || startPage !== expectedStartPage || endPage < startPage || endPage > totalPages) {
-      return { error: `Khoảng trang hồ sơ ${index + 1} không liên tục hoặc nằm ngoài PDF.` };
-    }
-
+    usedSegmentIndexes.add(rawSegmentIndex);
     const mainPages = uniqueSortedNumbers(item.main_exam_pages);
     if (!mainPages || mainPages.length === 0) return { error: `Hồ sơ ${index + 1} không có main_exam_pages hợp lệ.` };
-    if (mainPages[0] !== startPage) return { error: `Trang đầu hồ sơ ${index + 1} phải là trang MAIN_EXAM đầu tiên.` };
+    if (mainPages.some(page => page > totalPages)) return { error: `Trang MAIN_EXAM của hồ sơ ${index + 1} nằm ngoài PDF.` };
     if (mainPages.length > 15) return { error: `Hồ sơ ${index + 1} có ${mainPages.length} trang MAIN_EXAM, vượt giới hạn 15 trang.` };
 
     if (!Array.isArray(item.excluded_pages)) return { error: `excluded_pages của hồ sơ ${index + 1} không hợp lệ.` };
@@ -117,7 +99,7 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
     for (const excluded of item.excluded_pages) {
       const page = Number(excluded?.page);
       const type = excluded?.type;
-      if (!Number.isInteger(page) || page < startPage || page > endPage || (type !== "LAB" && type !== "ATTACHMENT")) {
+      if (!Number.isInteger(page) || page < 1 || page > totalPages || (type !== "LAB" && type !== "ATTACHMENT")) {
         return { error: `Trang LAB/ATTACHMENT trong hồ sơ ${index + 1} có dữ liệu không hợp lệ.` };
       }
       excludedPages.push({ page, type });
@@ -127,33 +109,43 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
     if (new Set(localAssignments).size !== localAssignments.length) {
       return { error: `Có trang bị phân loại trùng trong hồ sơ ${index + 1}.` };
     }
-    const expectedPages = Array.from({ length: endPage - startPage + 1 }, (_, offset) => startPage + offset);
-    const sortedAssignments = [...localAssignments].sort((a, b) => a - b);
-    if (expectedPages.length !== sortedAssignments.length || expectedPages.some((page, pageIndex) => page !== sortedAssignments[pageIndex])) {
-      return { error: `KEY 3 bỏ sót hoặc gán thừa trang trong hồ sơ ${index + 1}.` };
-    }
-
     for (const page of localAssignments) {
       if (allAssigned.has(page)) return { error: `Trang PDF ${page} được gán cho nhiều vùng.` };
       allAssigned.add(page);
     }
-
-    patients.push({
-      segment_index: segmentIndex,
-      start_page: startPage,
-      end_page: endPage,
-      main_exam_pages: mainPages,
-      excluded_pages: excludedPages.sort((a, b) => a.page - b.page)
+    patientDrafts.push({
+      firstMainPage: mainPages[0],
+      mainPages,
+      excludedPages: excludedPages.sort((a, b) => a.page - b.page)
     });
-    expectedStartPage = endPage + 1;
   }
 
-  if (patients[patients.length - 1].end_page !== totalPages) {
-    return { error: "Hồ sơ cuối không kết thúc ở trang cuối PDF; có trang cuối chưa được gán." };
+  // Cho phép các trang của một hồ sơ bị scan lệch vị trí/không liền nhau.
+  // Sắp hồ sơ theo trang MAIN_EXAM đầu tiên; M1/M2 sẽ nhận đúng danh sách trang rời rạc.
+  patientDrafts.sort((a, b) => a.firstMainPage - b.firstMainPage);
+  // Trang không chắc loại được giữ trong phạm vi hồ sơ gần nhất nhưng đánh dấu ATTACHMENT,
+  // nên không gửi vào AI trích xuất trường khám và không làm ranh giới hồ sơ bị đứt.
+  for (const page of unknownPages) {
+    const owner = [...patientDrafts].reverse().find(draft => draft.firstMainPage <= page) || patientDrafts[0];
+    if (!owner) return { error: `Không xác định được hồ sơ chứa trang ${page}.` };
+    if (!allAssigned.has(page)) {
+      owner.excludedPages.push({ page, type: "ATTACHMENT" });
+      allAssigned.add(page);
+    }
   }
   if (allAssigned.size !== totalPages) {
     return { error: "Tổng hợp phân loại không bao phủ chính xác toàn bộ trang PDF." };
   }
+  patientDrafts.forEach((draft, segmentIndex) => {
+    const assignedPages = [...draft.mainPages, ...draft.excludedPages.map(page => page.page)];
+    patients.push({
+      segment_index: segmentIndex,
+      start_page: Math.min(...assignedPages),
+      end_page: Math.max(...assignedPages),
+      main_exam_pages: draft.mainPages,
+      excluded_pages: draft.excludedPages.sort((a, b) => a.page - b.page)
+    });
+  });
 
   return {
     value: {
@@ -242,8 +234,8 @@ QUY TẮC RANH GIỚI BẮT BUỘC:
 4. Hồ sơ hiện tại kết thúc ngay trước trang bắt đầu phiếu khám chính của học sinh kế tiếp. Tiêu đề lặp lại là dấu hiệu mở hồ sơ mới.
 5. Không coi trang LAB/ATTACHMENT là học sinh mới. Không chuyển xét nghiệm/phụ lục của học sinh trước sang học sinh tiếp theo.
 6. Trang đầu PDF trước hồ sơ đầu tiên (nếu có bìa/tài liệu chung) được đưa vào preamble_pages; chỉ cho phép preamble_pages là đoạn liên tục bắt đầu từ trang 1.
-7. Mỗi trang từ trang bắt đầu hồ sơ đầu tiên đến trang cuối PDF phải được gán chính xác một lần vào main_exam_pages hoặc excluded_pages của đúng một hồ sơ. Không bỏ sót, không trùng, không gán hai hồ sơ.
-8. Mỗi học sinh có start_page bằng trang MAIN_EXAM đầu tiên; end_page bằng trang ngay trước start_page của học sinh tiếp theo. Hồ sơ cuối có end_page bằng ${totalPages}.
+7. Mỗi trang PDF phải được gán chính xác một lần vào main_exam_pages hoặc excluded_pages của đúng một hồ sơ; không bỏ sót, không trùng, không gán hai hồ sơ. Cho phép trang của cùng một hồ sơ không liền nhau nếu bản scan bị đảo vị trí.
+8. Trả main_exam_pages/excluded_pages là danh sách trang thực tế thuộc hồ sơ, kể cả khi các trang bị xen kẽ bởi hồ sơ khác. start_page/end_page chỉ là min/max của các trang đã gán; backend sẽ sắp hồ sơ theo MAIN_EXAM đầu tiên.
 9. main_exam_pages chỉ chứa trang phiếu khám chính; excluded_pages chứa toàn bộ LAB/ATTACHMENT trong phạm vi hồ sơ với type chính xác.
 10. Không được tự suy đoán khi mơ hồ. Đưa số trang vào unknown_pages và status=REVIEW_REQUIRED để người dùng kiểm tra.
 11. Mỗi hồ sơ phải có từ 1 đến 15 trang MAIN_EXAM. Nếu vượt 15 trang, đặt status=REVIEW_REQUIRED và giải thích; tuyệt đối không tự cắt hồ sơ.
@@ -269,8 +261,8 @@ QUY TẮC RANH GIỚI BẮT BUỘC:
 4. Hồ sơ hiện tại chỉ kết thúc NGAY TRƯỚC trang MAIN_EXAM đầu tiên của bệnh nhân kế tiếp. Không dùng trang kết luận, chữ ký, dấu mộc hoặc số trang để mở hồ sơ mới.
 5. Không được coi trang LAB/ATTACHMENT là bệnh nhân mới. Không được gộp/tách một hồ sơ chỉ vì số trang hoặc nội dung kết luận.
 6. Những trang đầu PDF trước hồ sơ đầu tiên (bìa, trang trống, tài liệu chung không gắn với bệnh nhân đầu tiên) được đưa vào preamble_pages. Chỉ cho phép preamble_pages là đoạn liên tục bắt đầu từ trang 1.
-7. Mỗi trang từ trang bắt đầu hồ sơ đầu tiên đến trang cuối PDF phải được gán chính xác một lần vào main_exam_pages hoặc excluded_pages của đúng một hồ sơ. Không bỏ sót, không trùng, không gán hai hồ sơ.
-8. Mỗi bệnh nhân có start_page bằng trang MAIN_EXAM đầu tiên của hồ sơ; end_page bằng trang ngay trước start_page của bệnh nhân tiếp theo. Hồ sơ cuối có end_page bằng ${totalPages}.
+7. Mỗi trang PDF phải được gán chính xác một lần vào main_exam_pages hoặc excluded_pages của đúng một hồ sơ; không bỏ sót, không trùng, không gán hai hồ sơ. Cho phép trang của cùng một hồ sơ không liền nhau nếu bản scan bị đảo vị trí.
+8. Trả main_exam_pages/excluded_pages là danh sách trang thực tế thuộc hồ sơ, kể cả khi các trang bị xen kẽ bởi hồ sơ khác. start_page/end_page chỉ là min/max của các trang đã gán; backend sẽ sắp hồ sơ theo MAIN_EXAM đầu tiên.
 9. main_exam_pages chỉ chứa các trang MAIN_EXAM. excluded_pages chứa tất cả trang LAB/ATTACHMENT trong phạm vi hồ sơ và mỗi phần tử có page cùng type chính xác là LAB hoặc ATTACHMENT.
 10. Không được đưa LAB hoặc ATTACHMENT vào main_exam_pages. Không tự suy đoán khi mơ hồ; đưa số trang vào unknown_pages và status=REVIEW_REQUIRED.
 11. Mỗi hồ sơ phải có từ 1 đến 15 trang MAIN_EXAM. Nếu có hơn 15 trang, vẫn báo đủ trong JSON nhưng status=REVIEW_REQUIRED và giải thích trong error; không tự cắt hồ sơ.

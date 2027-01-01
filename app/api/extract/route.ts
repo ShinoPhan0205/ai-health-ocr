@@ -91,6 +91,13 @@ export async function POST(req: Request) {
         if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= pages.length) {
           return NextResponse.json({ error: "Khoảng trang bệnh nhân do KEY 3 cung cấp không hợp lệ." }, { status: 400 });
         }
+        if (range?.source_page_numbers !== undefined && (
+          !Array.isArray(range.source_page_numbers) ||
+          range.source_page_numbers.length !== end - start + 1 ||
+          range.source_page_numbers.some((page: any) => !Number.isInteger(Number(page)) || Number(page) < 1)
+        )) {
+          return NextResponse.json({ error: "Danh sách trang PDF gốc của hồ sơ không khớp với ảnh được gửi cho M1/M2." }, { status: 400 });
+        }
       }
     }
     for (const page of pages) {
@@ -121,9 +128,10 @@ export async function POST(req: Request) {
       );
     }
 
-    const imageParts = pages.map((page: any) => ({
-      inlineData: { mimeType: "image/jpeg", data: page.base64.split(",")[1] }
-    }));
+    const imageParts = pages.flatMap((page: any, index: number) => [
+      { text: `BATCH_IMAGE_INDEX=${index}; ORIGINAL_PDF_PAGE=${Number(page.pageNumber) || "unknown"}` },
+      { inlineData: { mimeType: "image/jpeg", data: page.base64.split(",")[1] } }
+    ]);
     requestPageCount = pages.length;
     requestPrepMs = Date.now() - requestParseStartedAt;
 
@@ -140,10 +148,10 @@ ${JSON.stringify(patientRanges)}
 QUY TẮC BẮT BUỘC:
 1. Trả về đúng một object cho MỖI segment_index được cung cấp, theo đúng thứ tự. Sao chép nguyên segment_index, page_start và page_end.
 2. Mỗi hồ sơ bắt đầu bằng trang đầu của biểu mẫu “Giấy khám sức khỏe và khám sức khỏe định kỳ dùng cho người từ đủ 06 tuổi đến dưới 18 tuổi”. Các trang tiếp theo trong cùng biểu mẫu thuộc cùng học sinh cho đến khi kết thúc phiếu khám chính.
-3. KEY 3 đã loại toàn bộ phiếu xét nghiệm và phụ lục; chỉ đọc các trang MAIN_EXAM được cung cấp. Không lấy thông tin từ phụ lục hoặc hồ sơ khác.
+3. KEY 3 đã cung cấp danh sách ảnh MAIN_EXAM riêng cho từng hồ sơ. Các trang PDF gốc có thể không liền nhau do scan đảo trang; chỉ đọc ảnh trong khoảng batch của đúng segment, không lấy trang xen giữa thuộc hồ sơ khác.
 4. Hai model đọc độc lập cùng ảnh gốc. Không sao chép, suy đoán hoặc giả định kết quả của model còn lại.
 5. Đọc tất cả các trang của hồ sơ. Giữ nguyên thông tin viết tay, dấu tick, ô được đánh dấu, chữ viết tắt, dấu mộc và kết luận. Không bỏ trống trường nếu ảnh có nội dung đọc được.
-6. Nếu trường thực sự không có thông tin hoặc không thể đọc chắc chắn, trả chuỗi rỗng. Không tự tính tuổi, BMI, không suy ra giới tính, nhóm máu hoặc địa chỉ từ thông tin khác. Không tự điền mặc định.
+6. Nếu trường không có trên các ảnh đã gán cho hồ sơ hoặc không thể đọc chắc chắn, trả chuỗi rỗng. Tuyệt đối không mượn thông tin từ ảnh/segment khác. Không tự tính tuổi, BMI, không suy ra giới tính, nhóm máu hoặc địa chỉ từ thông tin khác. Không tự điền mặc định.
 7. Số định danh, điện thoại, mã cơ sở giáo dục phải là chuỗi để giữ số 0 ở đầu. Ngày tháng dùng DD/MM/YYYY nếu đọc được.
 8. Với câu hỏi Có/Không, đọc dấu đánh dấu thực tế; không tự coi ô trống là Có. Nếu không xác định được dấu, để trống.
 9. KẾT LUẬN CHUNG phải chép đúng nội dung mục “Tình trạng sức khỏe; mắc các bệnh, tật (nếu có)”/“Kết luận chung” trên phiếu. Không thay thế bằng chẩn đoán tự suy luận.
@@ -213,10 +221,10 @@ Các khoảng trang dưới đây là CHÍNH XÁC và tính theo chỉ số ản
 ${JSON.stringify(patientRanges)}
 YÊU CẦU TRÍCH XUẤT VÀ ĐỌC KHÁM LÂM SÀNG:
 1. Trả về đúng một object cho MỖI segment_index được cung cấp, theo đúng thứ tự danh sách.
-2. segment_index phải được sao chép nguyên vẹn; page_start/page_end phải giữ đúng khoảng trang do KEY 3 cung cấp.
-3. Chỉ đọc trang thuộc đúng segment. Không lấy dữ liệu của bệnh nhân khác.
+2. segment_index phải được sao chép nguyên vẹn; page_start/page_end phải giữ đúng khoảng ảnh trong batch. source_page_numbers trong yêu cầu là số trang PDF gốc theo đúng thứ tự ảnh và có thể không liền nhau.
+3. Chỉ đọc ảnh thuộc đúng segment. Không lấy dữ liệu từ segment khác hoặc ảnh xen kẽ thuộc bệnh nhân khác; nếu hồ sơ thiếu trang chứa một trường thì để trường đó rỗng, không mượn dữ liệu.
 4. Hai model hoạt động độc lập, tự đọc ảnh gốc; không giả định hoặc sao chép kết quả của model còn lại.
-5. Đọc lần lượt TẤT CẢ các ảnh được cung cấp trong segment. Ranh giới segment do KEY 3 phân loại trên toàn bộ PDF; chỉ các trang MAIN_EXAM được gửi trong request, LAB/ATTACHMENT đã bị loại trước đó. Không tự chia lại hoặc kéo dài ranh giới. Không bỏ qua phần khám lâm sàng, dấu mộc, chữ viết tay, dấu tick, số phân loại hoặc kết luận ở bất kỳ trang nào được cung cấp.
+5. Đọc lần lượt TẤT CẢ ảnh được cung cấp trong segment. Danh sách MAIN_EXAM do KEY 3 xác định có thể không liền nhau trong PDF gốc. Không tự chia lại, kéo dài ranh giới hoặc lấy trang xen giữa thuộc bệnh nhân khác. Không bỏ qua phần khám lâm sàng, dấu mộc, chữ viết tay, dấu tick, số phân loại hoặc kết luận ở bất kỳ ảnh nào được cung cấp.
 6. Không để trống trường nếu trên ảnh có nội dung đọc được. Nếu thực sự không có nội dung hoặc không thể đọc sau khi đã xem kỹ thì mới trả chuỗi rỗng. Không tự bịa dữ liệu.
 7. Không dùng họ tên làm căn cứ thay đổi ranh giới.
 8. Đọc đầy đủ các câu hỏi tiền sử gia đình và tiền sử bản thân TSGD_* và TSBT_*. Với Có/Không, đọc dấu đánh dấu thực tế. Nếu biểu mẫu quy định mặc định là Không và không có dấu xác nhận Có thì dùng Không; nếu không xác định được dấu thì để trống.

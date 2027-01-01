@@ -847,7 +847,7 @@ export default function OCRPage() {
       let failedModels = new Set<string>();
       const modelFailureDetails = new Set<string>();
       const emptyModelResponses = new Set<string>();
-      let adultRanges: Array<{ id: number; start: number; end: number }> = [];
+      let adultRanges: Array<{ id: number; start: number; end: number; pageIndexes: number[] }> = [];
       let skippedIncompleteNotice = "";
 
       
@@ -867,12 +867,12 @@ export default function OCRPage() {
             throw new Error(`Không tìm thấy đủ ảnh gốc MAIN_EXAM của hồ sơ ${Number(patient.segment_index) + 1}. Hãy tải lại PDF.`);
           }
           const validIndexes = indexes as number[];
-          const start = Math.min(...validIndexes);
-          const end = Math.max(...validIndexes);
-          if (end - start + 1 !== validIndexes.length) {
-            throw new Error(`Các trang MAIN_EXAM của hồ sơ ${Number(patient.segment_index) + 1} không liên tục trong cache ảnh. Hãy tải lại PDF.`);
-          }
-          return { id: Number(patient.segment_index), start, end };
+          return {
+            id: Number(patient.segment_index),
+            start: Math.min(...validIndexes),
+            end: Math.max(...validIndexes),
+            pageIndexes: validIndexes
+          };
         });
 
         if (adultRanges.length === 0) throw new Error("KEY 3 không xác định được hồ sơ nào.");
@@ -884,8 +884,8 @@ export default function OCRPage() {
           ? ` Đã bỏ qua ${adultClassification.preamble_pages.length} trang đầu file không thuộc hồ sơ.`
           : "";
 
-        const getPatientAiPages = (range: { id: number; start: number; end: number }): ValidPage[] =>
-          allPdfPages.slice(range.start, range.end + 1);
+        const getPatientAiPages = (range: { id: number; start: number; end: number; pageIndexes: number[] }): ValidPage[] =>
+          range.pageIndexes.map(index => allPdfPages[index]).filter(Boolean);
 
         // Kiểm tra giới hạn theo số trang MAIN_EXAM, không cắt hồ sơ.
         for (const range of adultRanges) {
@@ -926,7 +926,8 @@ export default function OCRPage() {
             return {
               segment_index: range.id,
               page_start: localStart,
-              page_end: localStart + patientPages.length - 1
+              page_end: localStart + patientPages.length - 1,
+              source_page_numbers: patientPages.map(page => page.pageNumber)
             };
           });
 
