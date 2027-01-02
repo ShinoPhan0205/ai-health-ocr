@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { upload } from "@vercel/blob/client";
 import { compressPdfForClassification, renderAllPdfPages, ValidPage } from "../../lib/pdfProcessor";
@@ -30,6 +30,28 @@ export default function CCCDPage() {
   const [displayPosition, setDisplayPosition] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+  const [isTabHidden, setIsTabHidden] = useState(false);
+  const originalDocumentTitleRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (originalDocumentTitleRef.current === null) originalDocumentTitleRef.current = document.title;
+
+    const syncBackgroundState = () => {
+      const hidden = document.visibilityState === "hidden";
+      setIsTabHidden(hidden);
+      document.title = loading
+        ? hidden ? "⏳ Đang chạy nền | Trích xuất CCCD" : "⏳ Đang xử lý | Trích xuất CCCD"
+        : originalDocumentTitleRef.current || "Trích xuất CCCD";
+    };
+
+    syncBackgroundState();
+    document.addEventListener("visibilitychange", syncBackgroundState);
+    return () => document.removeEventListener("visibilitychange", syncBackgroundState);
+  }, [loading]);
+
+  useEffect(() => () => {
+    if (originalDocumentTitleRef.current !== null) document.title = originalDocumentTitleRef.current;
+  }, []);
 
   async function handleFile(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -177,7 +199,7 @@ export default function CCCDPage() {
       <div className="cccdControls"><label className="cccdSelectLabel">Loại phiếu<select value={docType} onChange={e => setDocType(e.target.value as typeof docType)} disabled={loading}><option value="ADULT_18">Người lớn</option><option value="STUDENT">Học sinh</option></select></label>
         <label className={`cccdDrop ${loading ? "isLoading" : ""}`}><span className="cccdUploadIcon">↑</span><span><b>{loading ? "Đang xử lý PDF..." : "Chọn PDF phiếu khám"}</b><small>Định dạng PDF · tải lên riêng cho công cụ này</small></span><input type="file" accept="application/pdf" onChange={handleFile} disabled={loading} hidden /></label>
       </div>
-      <div className={`cccdStatus ${loading ? "working" : rows.length ? "success" : ""}`}><span className="cccdStatusDot"/><span>{status}</span></div>
+      <div className={`cccdStatus ${loading ? "working" : rows.length ? "success" : ""}`}><span className="cccdStatusDot"/><span>{isTabHidden && loading ? "Đang chạy nền · " : ""}{status}</span></div>
     </section>
     {rows.length > 0 && <section className="cccdWorkspace">
       <aside className="cccdList"><div className="cccdListHead">Danh sách <b>({rows.length})</b></div><div className="cccdListItems">{rows.map((row, index) => <button key={row.segment_index} className={`cccdListItem ${selectedIndex === index ? "selected" : ""}`} onClick={() => selectRow(index)}><span>{row.hoTen || `Hồ sơ ${String(index + 1).padStart(2, "0")}`}</span><small>Trang {row.pageNumber}</small></button>)}</div></aside>
