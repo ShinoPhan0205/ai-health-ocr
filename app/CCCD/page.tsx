@@ -3,10 +3,19 @@
 import { useEffect, useState } from "react";
 import * as XLSX from "xlsx";
 import { upload } from "@vercel/blob/client";
-import { compressPdfForClassification, renderSelectedPdfPages, ValidPage } from "../../lib/pdfProcessor";
+import { compressPdfForClassification, renderAllPdfPages, ValidPage } from "../../lib/pdfProcessor";
 
 type Row = { segment_index: number; pageNumber: number; hoTen: string; soCCCD: string; ngayCap: string; noiCap: string; m1: any; m2: any; selected: "m1" | "m2" };
 const empty = { hoTen: "", soCCCD: "", ngayCap: "", noiCap: "" };
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, encoded] = dataUrl.split(",", 2);
+  const mimeType = header.match(/data:([^;]+)/)?.[1] || "image/jpeg";
+  const binary = atob(encoded || "");
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return new Blob([bytes], { type: mimeType });
+}
 
 export default function CCCDPage() {
   const [rows, setRows] = useState<Row[]>([]);
@@ -14,16 +23,18 @@ export default function CCCDPage() {
   const [loading, setLoading] = useState(false);
   const [fileName, setFileName] = useState("");
   const [docType, setDocType] = useState<"ADULT_18" | "STUDENT">("ADULT_18");
-  const [pdfUrl, setPdfUrl] = useState("");
+  const [displayPages, setDisplayPages] = useState<ValidPage[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
-  useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
+  const [displayIndex, setDisplayIndex] = useState(0);
+  const [displayZoom, setDisplayZoom] = useState(1);
+  const [displayPosition, setDisplayPosition] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
 
   async function handleFile(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
-    const nextPdfUrl = URL.createObjectURL(file);
-    setPdfUrl(previous => { if (previous) URL.revokeObjectURL(previous); return nextPdfUrl; });
-    setLoading(true); setRows([]); setFileName(file.name);
+    setLoading(true); setRows([]); setDisplayPages([]); setDisplayIndex(0); setDisplayZoom(1); setDisplayPosition({ x: 0, y: 0 }); setFileName(file.name);
     try {
       setStatus("Đang nén PDF cho Key 3...");
       const compressed = await compressPdfForClassification(file);
@@ -43,11 +54,22 @@ export default function CCCDPage() {
       const pageNumbers = classification.patients.map((p: any) => Number(p.main_exam_pages?.[0])).filter(Number.isInteger);
       if (!pageNumbers.length) throw new Error("Key 3 không tìm thấy trang đầu hồ sơ để đọc CCCD.");
       setStatus(`Key 3 phân loại xong ${pageNumbers.length} hồ sơ. Đang render trang đầu từng hồ sơ...`);
-      const pages = await renderSelectedPdfPages(file, pageNumbers);
+      const pages = await renderAllPdfPages(file, (processed, total) => {
+        setStatus(`Đang dựng bản xem PDF: ${processed}/${total} trang...`);
+      }, {
+        // Giữ bản hiển thị rõ để đối chiếu, chỉ giảm ảnh gửi M1/M2.
+        displayScale: 1.8,
+        displayQuality: 0.82,
+        aiScale: 1.0,
+        aiQuality: 0.60
+      });
+      setDisplayPages(pages);
       const pageByNumber = new Map<number, ValidPage>(pages.map(page => [page.pageNumber, page]));
       const drafts: Row[] = classification.patients.map((patient: any) => ({
         segment_index: Number(patient.segment_index), pageNumber: Number(patient.main_exam_pages?.[0]), ...empty, m1: null, m2: null, selected: "m1"
       }));
+      const firstPatientPageIndex = pages.findIndex(page => page.pageNumber === drafts[0]?.pageNumber);
+      if (firstPatientPageIndex >= 0) setDisplayIndex(firstPatientPageIndex);
       for (let start = 0; start < drafts.length; start += 15) {
         const batchRows = drafts.slice(start, start + 15).filter(row => Number.isInteger(row.pageNumber) && row.pageNumber >= 1);
         if (batchRows.length === 0) continue;
@@ -59,7 +81,12 @@ export default function CCCDPage() {
           return { segment_index: row.segment_index, base64: page.base64 };
         });
         setStatus(`M1/M2 đang đọc riêng 3 trường CCCD — hồ sơ ${start + 1}-${Math.min(start + 15, drafts.length)}/${drafts.length}...`);
-        const response = await fetch("/api/cccd", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ records: batch }) });
+        const formData = new FormData();
+        formData.append("metadata", JSON.stringify({ records: batch.map(row => ({ segment_index: row.segment_index })) }));
+        for (const row of batch) {
+          formData.append(`image_${row.segment_index}`, dataUrlToBlob(row.base64), `cccd-${row.segment_index}.jpg`);
+        }
+        const response = await fetch("/api/cccd", { method: "POST", body: formData });
         const data = await response.json();
         if (!response.ok) throw new Error(data?.error || "Không đọc được CCCD.");
         for (const model of ["m1", "m2"] as const) {
@@ -82,6 +109,48 @@ export default function CCCDPage() {
 
   function updateRow(index: number, field: keyof typeof empty, value: string) {
     setRows(current => current.map((row, i) => i === index ? { ...row, [field]: value } : row));
+  }
+
+  function selectRow(index: number) {
+    setSelectedIndex(index);
+    const pageNumber = rows[index]?.pageNumber;
+    const nextDisplayIndex = displayPages.findIndex(page => page.pageNumber === pageNumber);
+    if (nextDisplayIndex >= 0) setDisplayIndex(nextDisplayIndex);
+    setDisplayZoom(1);
+    setDisplayPosition({ x: 0, y: 0 });
+  }
+
+  function changeDisplayPage(nextIndex: number) {
+    const boundedIndex = Math.max(0, Math.min(displayPages.length - 1, nextIndex));
+    setDisplayIndex(boundedIndex);
+    const pageNumber = displayPages[boundedIndex]?.pageNumber;
+    const nextRowIndex = rows.findIndex(row => row.pageNumber === pageNumber);
+    if (nextRowIndex >= 0) setSelectedIndex(nextRowIndex);
+    setDisplayPosition({ x: 0, y: 0 });
+  }
+
+  function handleDisplayZoom(delta: number) {
+    setDisplayZoom(current => Math.max(0.5, Math.min(5, Number((current + delta).toFixed(2)))));
+  }
+
+  function resetDisplayZoom() {
+    setDisplayZoom(1);
+    setDisplayPosition({ x: 0, y: 0 });
+  }
+
+  function handleDisplayMouseDown(event: React.MouseEvent<HTMLDivElement>) {
+    setIsDragging(true);
+    setDragStart({ x: event.clientX - displayPosition.x, y: event.clientY - displayPosition.y });
+  }
+
+  function handleDisplayMouseMove(event: React.MouseEvent<HTMLDivElement>) {
+    if (!isDragging) return;
+    setDisplayPosition({ x: event.clientX - dragStart.x, y: event.clientY - dragStart.y });
+  }
+
+  function handleDisplayWheel(event: React.WheelEvent<HTMLDivElement>) {
+    event.preventDefault();
+    handleDisplayZoom(event.deltaY < 0 ? 0.25 : -0.25);
   }
 
   function chooseModel(index: number, model: "m1" | "m2") {
@@ -110,8 +179,24 @@ export default function CCCDPage() {
       <div className={`cccdStatus ${loading ? "working" : rows.length ? "success" : ""}`}><span className="cccdStatusDot"/><span>{status}</span></div>
     </section>
     {rows.length > 0 && <section className="cccdWorkspace">
-      <aside className="cccdList"><div className="cccdListHead">Danh sách <b>({rows.length})</b></div><div className="cccdListItems">{rows.map((row, index) => <button key={row.segment_index} className={`cccdListItem ${selectedIndex === index ? "selected" : ""}`} onClick={() => setSelectedIndex(index)}><span>{row.hoTen || `Hồ sơ ${String(index + 1).padStart(2, "0")}`}</span><small>Trang {row.pageNumber}</small></button>)}</div></aside>
-      <section className="cccdPdf"><div className="cccdPdfHead"><b>Phiếu khám gốc</b><span>Hồ sơ {selectedIndex + 1}/{rows.length} · trang {rows[selectedIndex]?.pageNumber}</span></div>{pdfUrl && <iframe key={`${pdfUrl}-${rows[selectedIndex]?.pageNumber}`} title="PDF phiếu khám để đối chiếu" src={`${pdfUrl}#page=${rows[selectedIndex]?.pageNumber}&zoom=page-width`} />}</section>
+      <aside className="cccdList"><div className="cccdListHead">Danh sách <b>({rows.length})</b></div><div className="cccdListItems">{rows.map((row, index) => <button key={row.segment_index} className={`cccdListItem ${selectedIndex === index ? "selected" : ""}`} onClick={() => selectRow(index)}><span>{row.hoTen || `Hồ sơ ${String(index + 1).padStart(2, "0")}`}</span><small>Trang {row.pageNumber}</small></button>)}</div></aside>
+      <section className="cccdPdf">
+        <div className="cccdPdfHead">
+          <div className="cccdPdfNavigation">
+            <button type="button" onClick={() => changeDisplayPage(displayIndex - 1)} disabled={displayIndex === 0}>←</button>
+            <b>Trang {displayPages[displayIndex]?.pageNumber ?? "-"} (ảnh {displayIndex + 1}/{displayPages.length})</b>
+            <button type="button" onClick={() => changeDisplayPage(displayIndex + 1)} disabled={displayIndex >= displayPages.length - 1}>→</button>
+          </div>
+          <div className="cccdPdfZoom">
+            <button type="button" onClick={() => handleDisplayZoom(-0.25)}>−</button>
+            <button type="button" onClick={resetDisplayZoom}>{Math.round(displayZoom * 100)}%</button>
+            <button type="button" onClick={() => handleDisplayZoom(0.25)}>＋</button>
+          </div>
+        </div>
+        <div className="cccdPdfViewport" onMouseDown={handleDisplayMouseDown} onMouseMove={handleDisplayMouseMove} onMouseUp={() => setIsDragging(false)} onMouseLeave={() => setIsDragging(false)} onWheel={handleDisplayWheel} style={{ cursor: isDragging ? "grabbing" : "grab" }}>
+          {displayPages[displayIndex]?.displayBase64 && <img src={displayPages[displayIndex].displayBase64} alt={`Trang PDF ${displayPages[displayIndex].pageNumber}`} draggable={false} style={{ transform: `translate(${displayPosition.x}px, ${displayPosition.y}px) scale(${displayZoom})` }} />}
+        </div>
+      </section>
       <section className="cccdDetail"><div className="cccdDetailHead"><span>Chi tiết CCCD</span><small>Hồ sơ {selectedIndex + 1}</small></div>{rows[selectedIndex] && <div className="cccdDetailBody"><div className="cccdChoice"><button className={rows[selectedIndex].selected === "m1" ? "chosen" : ""} onClick={() => chooseModel(selectedIndex, "m1")}>Chọn kết quả M1<br/>cho hồ sơ này</button><button className={rows[selectedIndex].selected === "m2" ? "chosen" : ""} onClick={() => chooseModel(selectedIndex, "m2")}>Chọn kết quả M2<br/>cho hồ sơ này</button></div>
         {["hoTen", "soCCCD", "ngayCap", "noiCap"].map(key => <label className="cccdDetailField" key={key}>{key === "hoTen" ? "HỌ VÀ TÊN" : key === "soCCCD" ? "SỐ CCCD" : key === "ngayCap" ? "NGÀY CẤP" : "NƠI CẤP"}<textarea rows={2} value={rows[selectedIndex][key as keyof typeof empty]} onChange={e => updateRow(selectedIndex, key as keyof typeof empty, e.target.value)} /></label>)}
         <div className="cccdModelCards"><div><b>M1</b><span>{rows[selectedIndex].m1?.available === false ? rows[selectedIndex].m1.error : rows[selectedIndex].m1?.soCCCD || "Chưa đọc được"}</span></div><div><b>M2</b><span>{rows[selectedIndex].m2?.available === false ? rows[selectedIndex].m2.error : rows[selectedIndex].m2?.soCCCD || "Chưa đọc được"}</span></div></div>

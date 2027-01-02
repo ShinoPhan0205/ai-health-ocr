@@ -55,8 +55,31 @@ async function extractWithModel(model: typeof MODEL_CONFIG[number], records: any
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const records = body?.records;
+    const contentType = request.headers.get("content-type") || "";
+    let records: any[];
+    if (contentType.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const metadataText = String(form.get("metadata") || "{}");
+      const metadata = JSON.parse(metadataText);
+      const metadataRecords = metadata?.records;
+      if (!Array.isArray(metadataRecords)) throw new Error("Metadata CCCD không hợp lệ.");
+      records = [];
+      for (const item of metadataRecords) {
+        const segmentIndex = Number(item?.segment_index);
+        const image = form.get(`image_${segmentIndex}`);
+        if (!(image instanceof Blob)) throw new Error(`Thiếu ảnh CCCD của hồ sơ ${segmentIndex + 1}.`);
+        const bytes = new Uint8Array(await image.arrayBuffer());
+        let binary = "";
+        const chunkSize = 0x8000;
+        for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+          binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+        }
+        records.push({ segment_index: segmentIndex, base64: `data:${image.type || "image/jpeg"};base64,${btoa(binary)}` });
+      }
+    } else {
+      const body = await request.json();
+      records = body?.records;
+    }
     if (!Array.isArray(records) || records.length < 1 || records.length > 15 || records.some((item: any) => !Number.isInteger(item?.segment_index) || typeof item?.base64 !== "string" || !item.base64.includes(","))) {
       return NextResponse.json({ error: "Lô CCCD không hợp lệ; cần 1–15 ảnh trang đã phân loại." }, { status: 400 });
     }

@@ -1101,7 +1101,13 @@ export async function compressPdfForClassification(
 export async function renderSelectedPdfPages(
   file: File,
   requestedPageNumbers: number[],
-  onProgress?: (processedPages: number, totalPages: number) => void
+  onProgress?: (processedPages: number, totalPages: number) => void,
+  options: {
+    displayScale?: number;
+    displayQuality?: number;
+    aiScale?: number;
+    aiQuality?: number;
+  } = {}
 ): Promise<ValidPage[]> {
   const pageNumbers = Array.from(new Set(requestedPageNumbers))
     .filter(value => Number.isInteger(value) && value >= 1)
@@ -1137,7 +1143,11 @@ export async function renderSelectedPdfPages(
       const page = await pdf.getPage(pageNumber);
       try {
         // Giữ chất lượng ảnh gốc tương đương pipeline trước đây cho M1/M2.
-        const displayViewport = page.getViewport({ scale: 1.8 });
+        const displayScale = options.displayScale ?? 1.8;
+        const displayQuality = options.displayQuality ?? 0.82;
+        const aiScale = options.aiScale ?? 1.2;
+        const aiQuality = options.aiQuality ?? 0.75;
+        const displayViewport = page.getViewport({ scale: displayScale });
         displayCanvas.width = Math.ceil(displayViewport.width);
         displayCanvas.height = Math.ceil(displayViewport.height);
         displayContext.fillStyle = "#ffffff";
@@ -1147,12 +1157,12 @@ export async function renderSelectedPdfPages(
           viewport: displayViewport
         } as any).promise;
 
-        const displayBase64 = displayCanvas.toDataURL("image/jpeg", 0.82);
+        const displayBase64 = displayCanvas.toDataURL("image/jpeg", displayQuality);
 
         // Chỉ giảm ảnh AI; displayBase64 vẫn giữ chất lượng để người dùng đối chiếu.
-        const aiScale = 1.20 / 1.8;
-        aiCanvas.width = Math.max(1, Math.round(displayCanvas.width * aiScale));
-        aiCanvas.height = Math.max(1, Math.round(displayCanvas.height * aiScale));
+        const aiScaleRatio = aiScale / displayScale;
+        aiCanvas.width = Math.max(1, Math.round(displayCanvas.width * aiScaleRatio));
+        aiCanvas.height = Math.max(1, Math.round(displayCanvas.height * aiScaleRatio));
         aiContext.fillStyle = "#ffffff";
         aiContext.fillRect(0, 0, aiCanvas.width, aiCanvas.height);
         aiContext.imageSmoothingEnabled = true;
@@ -1168,7 +1178,7 @@ export async function renderSelectedPdfPages(
           aiCanvas.width,
           aiCanvas.height
         );
-        const base64 = aiCanvas.toDataURL("image/jpeg", 0.75);
+        const base64 = aiCanvas.toDataURL("image/jpeg", aiQuality);
 
         output.push({
           pageNumber,
@@ -1205,12 +1215,18 @@ export async function renderSelectedPdfPages(
 /** Render toàn bộ trang PDF cho các công cụ trích xuất tài liệu độc lập như CCCD. */
 export async function renderAllPdfPages(
   file: File,
-  onProgress?: (processedPages: number, totalPages: number) => void
+  onProgress?: (processedPages: number, totalPages: number) => void,
+  options: {
+    displayScale?: number;
+    displayQuality?: number;
+    aiScale?: number;
+    aiQuality?: number;
+  } = {}
 ): Promise<ValidPage[]> {
   const pdfBytes = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: pdfBytes });
   const pdf = await loadingTask.promise;
   const pageNumbers = Array.from({ length: pdf.numPages }, (_, index) => index + 1);
   await loadingTask.destroy();
-  return renderSelectedPdfPages(file, pageNumbers, onProgress);
+  return renderSelectedPdfPages(file, pageNumbers, onProgress, options);
 }
