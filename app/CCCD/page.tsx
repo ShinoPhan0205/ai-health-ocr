@@ -171,6 +171,7 @@ export default function CCCDPage() {
 
   return <main className="cccdPage">
     <header className="cccdHeader"><div><div className="cccdEyebrow">CÔNG CỤ BỔ TRỢ</div><h1>Trích xuất thông tin CCCD</h1><p>Tách riêng dữ liệu định danh từ phiếu khám — không ảnh hưởng quy trình xử lý chính.</p></div></header>
+    <nav className="cccdMainNav"><a href="/">← Phiếu khám chính</a><span>Công cụ riêng · Không ảnh hưởng dữ liệu phiếu khám</span></nav>
     <section className="cccdUploadCard">
       <div className="cccdCardTitle"><div><h2>Tải phiếu khám</h2><p>Key 3 phân loại hồ sơ, M1 và M2 chỉ đọc ba trường CCCD.</p></div><span className="cccdPrivacy">🔒 Xử lý riêng</span></div>
       <div className="cccdControls"><label className="cccdSelectLabel">Loại phiếu<select value={docType} onChange={e => setDocType(e.target.value as typeof docType)} disabled={loading}><option value="ADULT_18">Người lớn</option><option value="STUDENT">Học sinh</option></select></label>

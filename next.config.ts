@@ -7,6 +7,9 @@ const nextConfig: NextConfig = {
   },
   cacheComponents: true,
   partialPrefetching: true,
+  async rewrites() {
+    return [{ source: "/cccd", destination: "/CCCD" }];
+  },
   turbopack: {
     rules: {
       "*.css": {

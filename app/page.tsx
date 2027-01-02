@@ -488,6 +488,9 @@ export default function OCRPage() {
   const handleMouseUp = () => setIsDragging(false);
 
   const handleWheel = (e: React.WheelEvent) => {
+    // Chỉ zoom ảnh PDF; không cho sự kiện wheel làm cuộn toàn bộ trang web.
+    e.preventDefault();
+    e.stopPropagation();
     if (e.deltaY < 0) handleZoomIn();
     else handleZoomOut();
   };
@@ -2164,6 +2167,7 @@ async function exportToExcel() {
                 flex: 1, 
                 position: "relative",
                 overflow: "hidden", 
+                overscrollBehavior: "contain",
                 cursor: isDragging ? "grabbing" : "grab",
                 background: "#e5e7eb"
               }}
