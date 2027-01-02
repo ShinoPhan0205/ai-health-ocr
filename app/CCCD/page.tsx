@@ -34,7 +34,7 @@ export default function CCCDPage() {
       setStatus("Key 3 đang phân loại PDF...");
       const classified = await fetch("/api/classify", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pathname: blob.pathname, totalPages: compressed.totalPages, docType })
+        body: JSON.stringify({ pathname: blob.pathname, totalPages: compressed.totalPages, docType: "CCCD" })
       });
       const classificationData = await classified.json();
       if (!classified.ok) throw new Error(classificationData?.error || "Key 3 không phân loại được PDF.");
@@ -49,8 +49,11 @@ export default function CCCDPage() {
         segment_index: Number(patient.segment_index), pageNumber: Number(patient.main_exam_pages?.[0]), ...empty, m1: null, m2: null, selected: "m1"
       }));
       for (let start = 0; start < drafts.length; start += 15) {
-        const batch = drafts.slice(start, start + 15).map(row => {
-          const pageNumber = Number(classification.patients[row.segment_index]?.main_exam_pages?.[0]);
+        const batchRows = drafts.slice(start, start + 15).filter(row => Number.isInteger(row.pageNumber) && row.pageNumber >= 1);
+        if (batchRows.length === 0) continue;
+        const batch = batchRows.map(row => {
+          const patient = classification.patients.find((item: any) => Number(item.segment_index) === row.segment_index);
+          const pageNumber = Number(patient?.main_exam_pages?.[0]);
           const page = pageByNumber.get(pageNumber);
           if (!page) throw new Error(`Không render được trang ${pageNumber} của hồ sơ ${row.segment_index + 1}.`);
           return { segment_index: row.segment_index, base64: page.base64 };
@@ -61,9 +64,9 @@ export default function CCCDPage() {
         if (!response.ok) throw new Error(data?.error || "Không đọc được CCCD.");
         for (const model of ["m1", "m2"] as const) {
           const results = new Map((data[model]?.records || []).map((item: any) => [Number(item.segment_index), item]));
-          for (const row of drafts.slice(start, start + 15)) row[model] = results.get(row.segment_index) || null;
+          for (const row of batchRows) row[model] = results.get(row.segment_index) || null;
         }
-        for (const row of drafts.slice(start, start + 15)) {
+        for (const row of batchRows) {
           const a = row.m1 || {}; const b = row.m2 || {};
           row.hoTen = a.hoTen || b.hoTen || ""; row.soCCCD = a.soCCCD || b.soCCCD || ""; row.ngayCap = a.ngayCap || b.ngayCap || ""; row.noiCap = a.noiCap || b.noiCap || "";
           if (!data.m1?.available && data.m2?.available) row.selected = "m2";

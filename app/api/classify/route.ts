@@ -45,7 +45,11 @@ function uniqueSortedNumbers(values: unknown): number[] | null {
   return [...numbers].sort((a, b) => a - b);
 }
 
-function validateClassification(raw: any, totalPages: number): { value?: ClassificationResult; error?: string } {
+function validateClassification(
+  raw: any,
+  totalPages: number,
+  options: { allowEmptyMainExamPages?: boolean } = {}
+): { value?: ClassificationResult; error?: string } {
   if (!raw || typeof raw !== "object") return { error: "KEY 3 khÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â´ng trĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â£ vĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â JSON object hĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â£p lĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡." };
   if (Number(raw.total_pages) !== totalPages) {
     return { error: `KEY 3 bÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¡o tĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¢ng ${raw.total_pages} trang, nhĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°ng PDF gĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“c cÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³ ${totalPages} trang.` };
@@ -81,7 +85,8 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
   }
 
   const usedSegmentIndexes = new Set<number>();
-  const patientDrafts: Array<{ firstMainPage: number; mainPages: number[]; excludedPages: ExcludedPage[] }> = [];
+  const patientDrafts: Array<{ segment_index: number; firstMainPage: number; mainPages: number[]; excludedPages: ExcludedPage[] }> = [];
+  const missingMainExamPatients: Array<{ segment_index: number }> = [];
   for (let index = 0; index < raw.patients.length; index++) {
     const item = raw.patients[index];
     const rawSegmentIndex = Number(item?.segment_index);
@@ -90,6 +95,10 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
     }
     usedSegmentIndexes.add(rawSegmentIndex);
     const mainPages = uniqueSortedNumbers(item.main_exam_pages);
+    if (options.allowEmptyMainExamPages && (!mainPages || mainPages.length === 0)) {
+      missingMainExamPatients.push({ segment_index: rawSegmentIndex });
+      continue;
+    }
     if (!mainPages || mainPages.length === 0) return { error: `HĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă…â€œ sĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â¡ ${index + 1} khÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â´ng cÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³ main_exam_pages hĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â£p lĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡.` };
     if (mainPages.some(page => page > totalPages)) return { error: `Trang MAIN_EXAM cĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â§a hĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă…â€œ sĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â¡ ${index + 1} nĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â±m ngoÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â i PDF.` };
     if (mainPages.length > 15) return { error: `HĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă…â€œ sĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â¡ ${index + 1} cÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³ ${mainPages.length} trang MAIN_EXAM, vĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â£t giĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Âºi hĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡n 15 trang.` };
@@ -119,6 +128,7 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
     const localAssignments = [...uniqueMainPages, ...deduplicatedExcludedPages.map(item => item.page)];
     for (const page of localAssignments) allAssigned.add(page);
     patientDrafts.push({
+      segment_index: rawSegmentIndex,
       firstMainPage: uniqueMainPages[0],
       mainPages: uniqueMainPages,
       excludedPages: deduplicatedExcludedPages.sort((a, b) => a.page - b.page)
@@ -138,19 +148,29 @@ function validateClassification(raw: any, totalPages: number): { value?: Classif
       allAssigned.add(page);
     }
   }
-  if (allAssigned.size !== totalPages) {
+  if (!options.allowEmptyMainExamPages && allAssigned.size !== totalPages) {
     return { error: "TĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¢ng hĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â£p phÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¢n loĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡i khÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â´ng bao phĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â§ chÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â­nh xÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¡c toÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â n bĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¢ trang PDF." };
   }
-  patientDrafts.forEach((draft, segmentIndex) => {
+  patientDrafts.forEach(draft => {
     const assignedPages = [...draft.mainPages, ...draft.excludedPages.map(page => page.page)];
     patients.push({
-      segment_index: segmentIndex,
+      segment_index: draft.segment_index,
       start_page: Math.min(...assignedPages),
       end_page: Math.max(...assignedPages),
       main_exam_pages: draft.mainPages,
       excluded_pages: draft.excludedPages.sort((a, b) => a.page - b.page)
     });
   });
+  for (const missing of missingMainExamPatients) {
+    patients.push({
+      segment_index: missing.segment_index,
+      start_page: 0,
+      end_page: 0,
+      main_exam_pages: [],
+      excluded_pages: []
+    });
+  }
+  patients.sort((a, b) => a.segment_index - b.segment_index);
 
   return {
     value: {
@@ -294,9 +314,11 @@ export async function POST(request: Request) {
       .trim()
       .toUpperCase()
       .replace(/[\s-]+/g, "_");
-    const docType = ["STUDENT", "STUDENT_18", "HOC_SINH", "HOCSINH"].includes(normalizedDocType)
+    const isCccdMode = normalizedDocType === "CCCD";
+    const normalizedDocTypeForClassification = isCccdMode ? "ADULT_18" : normalizedDocType;
+    const docType = ["STUDENT", "STUDENT_18", "HOC_SINH", "HOCSINH"].includes(normalizedDocTypeForClassification)
       ? "STUDENT"
-      : ["ADULT_18", "ADULT18", "ADULT", "NGUOI_LON", "NGUOILON"].includes(normalizedDocType)
+      : ["ADULT_18", "ADULT18", "ADULT", "NGUOI_LON", "NGUOILON"].includes(normalizedDocTypeForClassification)
         ? "ADULT_18"
         : null;
     if (!docType) return NextResponse.json({ error: "KhÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â´ng xÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¡c Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¹nh Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â£c loĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡i hĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă…â€œ sĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â¡ Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€ Ă¢â‚¬â„¢ phÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¢n loĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡i." }, { status: 400 });
@@ -440,7 +462,9 @@ BĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â SUN
       throw new Error("Gemini KEY 3 trĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â£ vĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â JSON khÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â´ng Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Âc Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â£c; hĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡ thĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“ng dĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â«ng Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€ Ă¢â‚¬â„¢ trÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¡nh phÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¢n nhÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³m sai.");
     }
 
-    const validation = validateClassification(raw, totalPages);
+    const validation = validateClassification(raw, totalPages, {
+      allowEmptyMainExamPages: isCccdMode
+    });
     if (!validation.value) {
       return NextResponse.json({
         error: validation.error || "KĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿t quĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â£ KEY 3 khÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â´ng qua kiĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€ Ă¢â‚¬â„¢m tra ranh giĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Âºi.",
